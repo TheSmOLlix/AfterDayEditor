@@ -4,10 +4,11 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use ad_core::files;
 use jni::objects::{JObject, JString, JValue};
+use jni::refs::Global;
 use jni::{jni_sig, jni_str, Env, JavaVM};
 use winit::event_loop::{ControlFlow, EventLoop};
 use winit::platform::android::activity::AndroidApp;
@@ -132,6 +133,104 @@ pub fn copy_text(text: &str) {
         let how = jni_sig!("(Landroid/content/ClipData;)V");
         env.call_method(&clipboard, jni_str!("setPrimaryClip"), how, &[JValue::Object(&clip)]).map(|_| ())
     });
+}
+
+/// A small window of Android with a field: only such a one gets the tablet's own keyboard, with
+/// its clipboard, its languages and the passwords that it keeps.
+enum Question {
+    Opening,
+    Open { window: Global<JObject<'static>>, field: Global<JObject<'static>> },
+    Failed,
+}
+
+static QUESTION: Mutex<Option<Question>> = Mutex::new(None);
+
+#[derive(Debug, PartialEq)]
+pub enum Answer {
+    Text(String),
+    /// Android did not show the window.
+    None,
+}
+
+fn open_question(env: &mut Env, activity: &JObject, title: &str, text: &str) -> jni::errors::Result<Question> {
+    let (title, text, done) = (JString::new(env, title)?, JString::new(env, text)?, JString::new(env, "OK")?);
+    let context = [JValue::Object(activity)];
+    let how = jni_sig!("(Landroid/content/Context;)V");
+    let field = env.new_object(jni_str!("android/widget/EditText"), how, &context)?;
+    env.call_method(&field, jni_str!("setSingleLine"), jni_sig!("(Z)V"), &[JValue::Bool(true)])?;
+    // One can see what was typed, but the keyboard neither corrects nor learns it.
+    let (visible_password, no_suggestions, no_learning, done_key) = (0x91, 0x8_0000, 0x100_0000, 6);
+    let kind = [JValue::Int(visible_password | no_suggestions)];
+    env.call_method(&field, jni_str!("setInputType"), jni_sig!("(I)V"), &kind)?;
+    let options = [JValue::Int(no_learning | done_key)];
+    env.call_method(&field, jni_str!("setImeOptions"), jni_sig!("(I)V"), &options)?;
+    env.call_method(&field, jni_str!("setText"), jni_sig!("(Ljava/lang/CharSequence;)V"), &[JValue::Object(&text)])?;
+
+    let how = jni_sig!("(Landroid/content/Context;)V");
+    let plan = env.new_object(jni_str!("android/app/AlertDialog$Builder"), how, &context)?;
+    let how = jni_sig!("(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;");
+    env.call_method(&plan, jni_str!("setTitle"), how, &[JValue::Object(&title)])?;
+    let how = jni_sig!("(Landroid/view/View;)Landroid/app/AlertDialog$Builder;");
+    env.call_method(&plan, jni_str!("setView"), how, &[JValue::Object(&field)])?;
+    // Any button closes the window, also one that nobody listens to.
+    let how = jni_sig!(
+        "(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;"
+    );
+    let button = [JValue::Object(&done), JValue::Object(&JObject::null())];
+    env.call_method(&plan, jni_str!("setPositiveButton"), how, &button)?;
+    let window = env.call_method(&plan, jni_str!("create"), jni_sig!("()Landroid/app/AlertDialog;"), &[])?.l()?;
+
+    let frame = env.call_method(&window, jni_str!("getWindow"), jni_sig!("()Landroid/view/Window;"), &[])?.l()?;
+    let (always_visible, resize) = (0x5, 0x10);
+    let mode = [JValue::Int(always_visible | resize)];
+    env.call_method(&frame, jni_str!("setSoftInputMode"), jni_sig!("(I)V"), &mode)?;
+    env.call_method(&window, jni_str!("show"), jni_sig!("()V"), &[])?;
+    env.call_method(&field, jni_str!("requestFocus"), jni_sig!("()Z"), &[])?;
+    Ok(Question::Open { window: env.new_global_ref(&window)?, field: env.new_global_ref(&field)? })
+}
+
+/// Asks for a line of text with the tablet's own keyboard. `asked_text` gives it later.
+pub fn ask_text(title: &str, text: &str) {
+    let Some(app) = APP.get() else { return };
+    let mut question = QUESTION.lock().unwrap();
+    if question.is_some() {
+        return;
+    }
+    *question = Some(Question::Opening);
+    let (title, text) = (title.to_string(), text.to_string());
+    // Android lets only its own thread open windows.
+    app.run_on_java_main_thread(Box::new(move || {
+        let opened = java(|env, activity| open_question(env, activity, &title, &text));
+        *QUESTION.lock().unwrap() = Some(opened.unwrap_or(Question::Failed));
+    }));
+}
+
+/// What was typed, once after the window was closed.
+pub fn asked_text() -> Option<Answer> {
+    let mut question = QUESTION.lock().unwrap();
+    let answer = match question.as_ref()? {
+        Question::Opening => return None,
+        Question::Failed => Answer::None,
+        Question::Open { window, field } => {
+            let text = java(|env, _| {
+                if env.call_method(window, jni_str!("isShowing"), jni_sig!("()Z"), &[])?.z()? {
+                    return Ok(None);
+                }
+                let how = jni_sig!("()Landroid/text/Editable;");
+                let text = env.call_method(field, jni_str!("getText"), how, &[])?.l()?;
+                let text = env.call_method(&text, jni_str!("toString"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+                let text = env.cast_local::<JString>(text)?;
+                text.try_to_string(env).map(Some)
+            });
+            match text {
+                Some(None) => return None,
+                Some(Some(text)) => Answer::Text(text),
+                None => Answer::None,
+            }
+        }
+    };
+    *question = None;
+    Some(answer)
 }
 
 /// Where new projects go.

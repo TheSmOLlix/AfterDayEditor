@@ -1,5 +1,9 @@
 # Zmiany
 
+## 0.1.4
+
+- **Klawiatura systemowa do tokena GitHuba.** Na tablecie dotknięcie pola otwiera okienko Androida ze zwykłą klawiaturą tabletu i jego wklejaniem.
+
 ## 0.1.3
 
 - **Wklejanie na tablecie działa.** Klawisz **Paste** na klawiaturze edytora wkleja teraz to, co skopiowano w przeglądarce i innych programach, a **Copy** i **Cut** działają także w drugą stronę.

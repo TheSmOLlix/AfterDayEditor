@@ -139,6 +139,8 @@ pub struct GitHub {
     account: Account,
     typed: String,
     pastes: bool,
+    /// Whether the token is typed into a window of Android. No longer if it shows none.
+    system_keyboard: bool,
     code: Option<Code>,
     repos: Option<Vec<Repo>>,
     filter: String,
@@ -164,6 +166,7 @@ impl Default for GitHub {
             account: Account::load(),
             typed: String::new(),
             pastes: false,
+            system_keyboard: cfg!(target_os = "android"),
             code: None,
             repos: None,
             filter: String::new(),
@@ -643,10 +646,22 @@ impl GitHub {
                 open_in_browser(OLD_TOKEN);
             }
         });
-        ui.label("2. Copy it there and press Paste here. It stays on this device.");
+        ui.label("2. Copy it there and paste it here. It stays on this device.");
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 160.0).max(120.0);
-            let field = ui.add(line(&mut self.typed).password(true).hint_text("github_pat_...").desired_width(width));
+            let field = line(&mut self.typed).password(true).hint_text("github_pat_...").desired_width(width);
+            let field = ui.add(field.interactive(!self.system_keyboard));
+            #[cfg(target_os = "android")]
+            if self.system_keyboard {
+                if ui.interact(field.rect, field.id.with("system"), egui::Sense::click()).clicked() {
+                    crate::android::ask_text("GitHub token", &self.typed);
+                }
+                match crate::android::asked_text() {
+                    Some(crate::android::Answer::Text(text)) => self.typed = text.trim().to_string(),
+                    Some(crate::android::Answer::None) => self.system_keyboard = false,
+                    None => {}
+                }
+            }
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             self.pastes |= ui.button("Paste").clicked();
             let filled = free && !self.typed.trim().is_empty();

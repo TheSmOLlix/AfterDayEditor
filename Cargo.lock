@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "ad_assets"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ad_core",
  "anyhow",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "ad_audio"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ad_core",
  "ad_world",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "ad_core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "glam 0.34.3",
  "miniz_oxide 0.8.9",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "ad_editor"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ad_assets",
  "ad_audio",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "ad_github"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64 0.22.1",
  "ignore",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "ad_lua"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ad_core",
  "ad_physics",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "ad_net"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ad_core",
  "ad_lua",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "ad_physics"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ad_core",
  "ad_world",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "ad_render"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ad_core",
  "ad_world",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "ad_world"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ad_core",
  "anyhow",

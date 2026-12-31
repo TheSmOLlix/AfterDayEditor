@@ -92,6 +92,48 @@ pub fn ask_for_files() {
     }
 }
 
+fn clipboard<'a>(env: &mut Env<'a>, activity: &JObject) -> jni::errors::Result<JObject<'a>> {
+    let name = JString::new(env, "clipboard")?;
+    let how = jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;");
+    env.call_method(activity, jni_str!("getSystemService"), how, &[JValue::Object(&name)])?.l()
+}
+
+/// The text that was copied last, in whatever program. egui knows only its own.
+pub fn copied_text() -> Option<String> {
+    java(|env, activity| {
+        let clipboard = clipboard(env, activity)?;
+        let how = jni_sig!("()Landroid/content/ClipData;");
+        let clip = env.call_method(&clipboard, jni_str!("getPrimaryClip"), how, &[])?.l()?;
+        if clip.is_null() || env.call_method(&clip, jni_str!("getItemCount"), jni_sig!("()I"), &[])?.i()? == 0 {
+            return Ok(None);
+        }
+        let how = jni_sig!("(I)Landroid/content/ClipData$Item;");
+        let item = env.call_method(&clip, jni_str!("getItemAt"), how, &[JValue::Int(0)])?.l()?;
+        // Text with colours, as pages in a browser have it, is made plain by this.
+        let how = jni_sig!("(Landroid/content/Context;)Ljava/lang/CharSequence;");
+        let text = env.call_method(&item, jni_str!("coerceToText"), how, &[JValue::Object(activity)])?.l()?;
+        if text.is_null() {
+            return Ok(None);
+        }
+        let text = env.call_method(&text, jni_str!("toString"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+        let text = env.cast_local::<JString>(text)?;
+        text.try_to_string(env).map(Some)
+    })
+    .flatten()
+}
+
+pub fn copy_text(text: &str) {
+    java(|env, activity| {
+        let clipboard = clipboard(env, activity)?;
+        let (label, text) = (JString::new(env, "AfterDay")?, JString::new(env, text)?);
+        let how = jni_sig!("(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;");
+        let parts = [JValue::Object(&label), JValue::Object(&text)];
+        let clip = env.call_static_method(jni_str!("android/content/ClipData"), jni_str!("newPlainText"), how, &parts)?.l()?;
+        let how = jni_sig!("(Landroid/content/ClipData;)V");
+        env.call_method(&clipboard, jni_str!("setPrimaryClip"), how, &[JValue::Object(&clip)]).map(|_| ())
+    });
+}
+
 /// Where new projects go.
 pub fn projects() -> PathBuf {
     if may_read_files() {

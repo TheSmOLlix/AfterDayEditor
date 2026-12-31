@@ -138,6 +138,7 @@ pub struct GitHub {
     open: bool,
     account: Account,
     typed: String,
+    pastes: bool,
     code: Option<Code>,
     repos: Option<Vec<Repo>>,
     filter: String,
@@ -162,6 +163,7 @@ impl Default for GitHub {
             open: false,
             account: Account::load(),
             typed: String::new(),
+            pastes: false,
             code: None,
             repos: None,
             filter: String::new(),
@@ -337,6 +339,23 @@ impl GitHub {
     pub fn show(&mut self) {
         self.open = true;
         self.looked = None;
+    }
+
+    /// Only once after the button was pressed.
+    pub fn wants_to_paste(&mut self) -> bool {
+        std::mem::take(&mut self.pastes)
+    }
+
+    pub fn paste(&mut self, copied: Option<String>) {
+        match copied.map(|text| text.trim().to_string()).filter(|text| !text.is_empty()) {
+            // A token is one word; anything else was copied by mistake.
+            Some(text) if !text.contains(char::is_whitespace) => {
+                self.typed = text;
+                self.message = None;
+            }
+            Some(_) => self.message = Some((CAREFUL, "What you copied is no token. Copy it on GitHub's page first.".into())),
+            None => self.message = Some((CAREFUL, "Nothing was copied yet. Copy the token on GitHub's page first.".into())),
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -624,11 +643,12 @@ impl GitHub {
                 open_in_browser(OLD_TOKEN);
             }
         });
-        ui.label("2. Paste it here. It stays on this device.");
+        ui.label("2. Copy it there and press Paste here. It stays on this device.");
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 90.0).max(120.0);
+            let width = (ui.available_width() - 160.0).max(120.0);
             let field = ui.add(line(&mut self.typed).password(true).hint_text("github_pat_...").desired_width(width));
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            self.pastes |= ui.button("Paste").clicked();
             let filled = free && !self.typed.trim().is_empty();
             if ui.add_enabled(filled, egui::Button::new("Sign in")).clicked() || enter && filled {
                 self.sign_in(self.typed.trim().to_string());
@@ -956,6 +976,17 @@ impl GitHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copied_token_is_pasted_and_a_copied_text_is_not() {
+        let mut github = GitHub::default();
+        github.paste(Some(" github_pat_abc\n".into()));
+        assert_eq!((github.typed.as_str(), github.message.is_none()), ("github_pat_abc", true));
+        github.paste(Some("Generate a new token".into()));
+        assert!(github.message.take().is_some());
+        github.paste(None);
+        assert_eq!((github.typed.as_str(), github.message.is_some()), ("github_pat_abc", true));
+    }
 
     #[test]
     fn a_repository_is_known_by_its_name_and_its_address() {

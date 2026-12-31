@@ -58,6 +58,14 @@ use crate::ui::{
     draw_actor_editor_ui, draw_editor_ui, draw_game_window, EditorUiState, FlyCamera, UiCommand,
 };
 
+/// What was copied last, in this program or another one.
+fn copied_text(_state: &mut egui_winit::State) -> Option<String> {
+    #[cfg(target_os = "android")]
+    return android::copied_text();
+    #[cfg(not(target_os = "android"))]
+    _state.clipboard_text()
+}
+
 struct GpuApp {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
@@ -2132,7 +2140,7 @@ impl GpuApp {
         }
         self.game.stick = self.touch.stick();
         raw_input.events.extend(self.touch.take_events());
-        let clipboard = || self.egui_state.clipboard_text();
+        let clipboard = || copied_text(&mut self.egui_state);
         raw_input.events.extend(self.ui_state.tablet.keyboard.take_events(clipboard));
         let touch = &self.touch;
         #[cfg(feature = "debug_tools")]
@@ -2219,8 +2227,18 @@ impl GpuApp {
             // Two keyboards would be one too many.
             output.ime = None;
         }
+        #[cfg(target_os = "android")]
+        for command in &output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                android::copy_text(text);
+            }
+        }
         self.egui_state
             .handle_platform_output(&self.window, full_output.platform_output);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ui_state.github.wants_to_paste() {
+            self.ui_state.github.paste(copied_text(&mut self.egui_state));
+        }
 
         let screen_descriptor = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [self.surface_config.width, self.surface_config.height],
@@ -2852,6 +2870,16 @@ impl ApplicationHandler for AppRunner {
             let at = app.egui_ctx.input(|i| i.pointer.latest_pos());
             if at.is_some_and(|at| app.ui_state.tablet.keyboard.finger(u64::MAX, phase, at)) {
                 return;
+            }
+        }
+        // egui looks only at its own clipboard there.
+        #[cfg(target_os = "android")]
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event {
+            let paste = matches!(key.physical_key, PhysicalKey::Code(KeyCode::KeyV | KeyCode::Paste));
+            if paste && key.state == ElementState::Pressed {
+                if let Some(text) = android::copied_text() {
+                    app.egui_state.set_clipboard_text(text);
+                }
             }
         }
         let response = app.egui_state.on_window_event(&app.window, &event);

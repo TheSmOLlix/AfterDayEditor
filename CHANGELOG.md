@@ -1,5 +1,10 @@
 # Zmiany
 
+## 0.1.3
+
+- **Wklejanie na tablecie działa.** Klawisz **Paste** na klawiaturze edytora wkleja teraz to, co skopiowano w przeglądarce i innych programach, a **Copy** i **Cut** działają także w drugą stronę.
+- **Przycisk Paste** przy polu na token GitHuba.
+
 ## 0.1.2
 
 - **GitHub w edytorze.** Zaloguj się, wybierz repozytorium i plik projektu gry, a edytor ją pobierze i otworzy. Działa na tablecie, na Windows i na Linuksie. [Opis krok po kroku](https://github.com/TheSmOLlix/AfterDayEditor/blob/main/docs/github.md).

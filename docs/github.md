@@ -12,7 +12,7 @@ Okno otwiera **From GitHub...** na ekranie projektów, **☰ → GitHub** albo p
 
 1. **Make a token** otwiera stronę GitHuba z wypełnionym formularzem. Trzeba być na niej zalogowanym.
 2. W **Repository access** wybierz **Only select repositories** i repozytorium swojej gry. Naciśnij **Generate token** i skopiuj token.
-3. Wklej go w edytorze i naciśnij **Sign in**.
+3. W edytorze naciśnij **Paste**, a potem **Sign in**.
 
 Taki token widzi tylko wybrane repozytoria i traci ważność w dniu, który podaje formularz. **One for all repositories** robi starszy rodzaj tokena, do wszystkich repozytoriów.
 

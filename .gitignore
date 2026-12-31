@@ -1,0 +1,14 @@
+# Built programs, and the key of packed games (target/game/key.txt)
+/target
+__pycache__/
+
+# Keys and libraries of games never belong here
+online.json
+key.txt
+*.dll
+*.pak
+
+# What the engine writes next to the files of a project
+.adcache/
+*.meta
+*.log

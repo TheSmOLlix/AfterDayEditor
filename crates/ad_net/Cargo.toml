@@ -1,0 +1,23 @@
+[package]
+name = "ad_net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["vendored"]
+vendored = ["ad_lua/vendored"]
+
+[dependencies]
+ad_core = { path = "../ad_core" }
+ad_world = { path = "../ad_world" }
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+libloading = "0.8"
+
+[dev-dependencies]
+ad_lua = { path = "../ad_lua", default-features = false }

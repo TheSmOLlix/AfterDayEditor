@@ -1,0 +1,26 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  cargo-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release/build
+          key: test-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          # The tests draw with Mesa's Vulkan for processors.
+          sudo apt-get install -qy --no-install-recommends libasound2-dev pkg-config mesa-vulkan-drivers
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - run: cargo test --workspace --release --locked

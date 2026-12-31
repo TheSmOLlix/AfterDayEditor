@@ -1,0 +1,14 @@
+[package]
+name = "ad_physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ad_core = { path = "../ad_core" }
+ad_world = { path = "../ad_world" }
+anyhow.workspace = true
+glam.workspace = true
+gltf.workspace = true
+rapier3d.workspace = true
+uuid.workspace = true

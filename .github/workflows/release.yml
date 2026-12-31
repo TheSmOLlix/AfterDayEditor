@@ -1,0 +1,165 @@
+# Builds the editor for tablets with Android, for Windows and for Linux, and adds it to a release
+# that is described by the top of CHANGELOG.md. A version that is already released is left alone.
+#
+# An installed APK can only be updated by one signed with the same key. Put yours in the
+# repository's secrets: ANDROID_KEYSTORE_BASE64, and ANDROID_KEYSTORE_PASSWORD if it is not "android".
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths: [CHANGELOG.md, .github/**]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  RUST: 1.100.1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  start:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: version
+        name: Make a draft of the release, unless this version is out
+        env:
+          OWN_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: |
+          version=$(python3 .github/release.py version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          draft=$(gh release view "v$version" --json isDraft --jq .isDraft || echo none)
+          if [ "$draft" = false ]; then
+            echo "Version $version is out already. Add a new one to CHANGELOG.md."
+            exit 0
+          fi
+          python3 .github/release.py notes > notes.md
+          if [ "$draft" = none ]; then
+            gh release create "v$version" --draft --title "AfterDay Editor $version" --notes-file notes.md
+          else
+            gh release edit "v$version" --title "AfterDay Editor $version" --notes-file notes.md
+          fi
+          echo build=true >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: start
+    if: needs.start.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v6
+        with:
+          # The key of a signature lies elsewhere in `target` and is never kept.
+          path: |
+            ~/.cargo/registry
+            target/editor/x86_64-pc-windows-gnu/release/build
+          key: ${{ github.job }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'tools/*.py', 'tools/android/build.py') }}
+          restore-keys: ${{ github.job }}-${{ env.RUST }}-
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends g++-mingw-w64-x86-64
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnu
+          rustup default "$RUST"
+          cargo fetch --locked
+      - name: Build
+        run: |
+          python3 tools/editor.py windows "$RUNNER_TEMP/AfterDayEditor-Windows.zip"
+      - name: Add to the release
+        run: gh release upload "v${{ needs.start.outputs.version }}" "$RUNNER_TEMP/AfterDayEditor-Windows.zip" --clobber
+      - name: Keep only the libraries, the engine itself is always built anew
+        run: rm -rf target/editor/x86_64-pc-windows-gnu/release/build/ad_*
+
+  linux:
+    needs: start
+    if: needs.start.outputs.build == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v6
+        with:
+          # The key of a signature lies elsewhere in `target` and is never kept.
+          path: |
+            ~/.cargo/registry
+            target/editor/x86_64-unknown-linux-gnu/release/build
+          key: ${{ github.job }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'tools/*.py', 'tools/android/build.py') }}
+          restore-keys: ${{ github.job }}-${{ env.RUST }}-
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libasound2-dev pkg-config
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-unknown-linux-gnu
+          rustup default "$RUST"
+          cargo fetch --locked
+      - name: Build
+        run: |
+          python3 tools/editor.py linux "$RUNNER_TEMP/AfterDayEditor-Linux.tar.gz"
+      - name: Add to the release
+        run: gh release upload "v${{ needs.start.outputs.version }}" "$RUNNER_TEMP/AfterDayEditor-Linux.tar.gz" --clobber
+      - name: Keep only the libraries, the engine itself is always built anew
+        run: rm -rf target/editor/x86_64-unknown-linux-gnu/release/build/ad_*
+
+  android:
+    needs: start
+    if: needs.start.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v6
+        with:
+          # The key of a signature lies elsewhere in `target` and is never kept.
+          path: |
+            ~/.cargo/registry
+            target/android/aarch64-linux-android/release/build
+          key: ${{ github.job }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'tools/*.py', 'tools/android/build.py') }}
+          restore-keys: ${{ github.job }}-${{ env.RUST }}-
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends python3-pil
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-linux-android
+          rustup default "$RUST"
+          cargo fetch --locked
+      - name: Android SDK
+        run: |
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'android' }}
+          GAME_VERSION: ${{ needs.start.outputs.version }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            (umask 077; echo "$KEYSTORE" | base64 -di > "$RUNNER_TEMP/key")
+            export ANDROID_KEYSTORE="$RUNNER_TEMP/key" ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
+          fi
+          /usr/bin/python3 tools/android/build.py --editor "$RUNNER_TEMP/AfterDayEditor.apk"
+          rm -f "$RUNNER_TEMP/key"
+      - name: Add to the release
+        run: gh release upload "v${{ needs.start.outputs.version }}" "$RUNNER_TEMP/AfterDayEditor.apk" --clobber
+      - name: Keep only the libraries, the engine itself is always built anew
+        run: rm -rf target/android/aarch64-linux-android/release/build/ad_*
+
+  publish:
+    needs: [start, windows, linux, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Show the release to everybody
+        run: gh release edit "v${{ needs.start.outputs.version }}" --draft=false --latest --target "$GITHUB_SHA"

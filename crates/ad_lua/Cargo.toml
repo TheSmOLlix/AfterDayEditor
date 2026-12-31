@@ -1,0 +1,48 @@
+[package]
+name = "ad_lua"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["vendored"]
+# Lua built from source along with the engine.
+vendored = ["mlua/vendored"]
+# The project's scripts compiled to machine code: see tools/aot/generate.py. It links the Lua
+# of lua-aot (LUA_LIB, LUA_LIB_NAME) in place of the vendored one, so without `vendored`.
+aot = ["dep:cc"]
+# What a game offers its testers: `DebugTools` in the script of its screens.
+debug_tools = []
+
+[dependencies]
+ad_core = { path = "../ad_core" }
+ad_physics = { path = "../ad_physics" }
+ad_world = { path = "../ad_world" }
+anyhow.workspace = true
+base64 = "0.22"
+image.workspace = true
+jiff = "1"
+log.workspace = true
+mlua.workspace = true
+qrcodegen = "1.8.0"
+serde_json.workspace = true
+uuid.workspace = true
+web-time.workspace = true
+
+# The browser has its own ways to talk to a server.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
+ureq = "3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+jiff = { version = "1", features = ["js"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["BinaryType", "CloseEvent", "Headers", "MessageEvent", "Request", "RequestInit", "Response", "WebSocket", "Window"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+webbrowser = "1.2"
+
+[build-dependencies]
+cc = { version = "1", optional = true }

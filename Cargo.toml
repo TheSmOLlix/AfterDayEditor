@@ -1,0 +1,76 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ad_core",
+    "crates/ad_assets",
+    "crates/ad_world",
+    "crates/ad_physics",
+    "crates/ad_audio",
+    "crates/ad_lua",
+    "crates/ad_net",
+    "crates/ad_render",
+    "crates/ad_editor",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1.0"
+bytemuck = { version = "1.21", features = ["derive"] }
+egui = { version = "0.38.0", features = ["monochrome_emoji_fonts"] }
+egui-wgpu = "0.38.0"
+egui-winit = { version = "0.38.0", default-features = false }
+env_logger = "0.11"
+glam = { version = "0.34.3", features = ["serde", "bytemuck"] }
+gltf = "1.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+kira = { version = "0.12.6", default-features = false, features = ["cpal", "mp3", "ogg", "vorbis", "flac", "wav", "pcm"] }
+log = "0.4"
+miniz_oxide = { version = "0.8.9", features = ["with-alloc"] }
+mint = "0.5"
+mlua = { version = "0.12", features = ["lua54", "send", "serde"] }
+pollster = "0.4"
+rapier3d = "0.36.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.11", features = ["v4", "serde"] }
+web-time = "1.1"
+wgpu = "30.0.2"
+winit = "0.30.13"
+
+[profile.dev]
+opt-level = 1
+debug = 1
+incremental = true
+
+# Dependencies stay lightly optimized so the editor is usable, without the long
+# opt-level 2 rebuild of wgpu, naga, rapier and lua on every clean compile.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+# What runs in every frame is worth a longer build, also while developing.
+[profile.dev.package.mlua]
+opt-level = 3
+[profile.dev.package.mlua-sys]
+opt-level = 3
+[profile.dev.package.wgpu]
+opt-level = 3
+[profile.dev.package.wgpu-core]
+opt-level = 3
+[profile.dev.package.wgpu-hal]
+opt-level = 3
+[profile.dev.package.serde_json]
+opt-level = 3
+[profile.dev.package.ad_lua]
+opt-level = 3
+[profile.dev.package.ad_render]
+opt-level = 3
+[profile.dev.package.ad_world]
+opt-level = 3
+
+[profile.release]
+strip = true

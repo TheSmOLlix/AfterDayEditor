@@ -48,6 +48,9 @@ pub struct World {
     pub look_actor: Option<ActorId>,
     #[serde(skip)]
     pub look_distance: f32,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub places: crate::places::Places,
 }
 
 impl Default for World {
@@ -73,6 +76,7 @@ impl World {
             trigger_overlaps: Vec::new(),
             look_actor: None,
             look_distance: 0.0,
+            places: Default::default(),
         }
     }
 
@@ -427,15 +431,13 @@ end
     }
 
     pub fn find_actor(&self, id: ActorId) -> Option<&Actor> {
-        self.actors
-            .iter()
-            .find(|a| a.id == id && !a.pending_destroy)
+        let place = self.places.find(&self.actors, id)?;
+        Some(&self.actors[place]).filter(|a| !a.pending_destroy)
     }
 
     pub fn find_actor_mut(&mut self, id: ActorId) -> Option<&mut Actor> {
-        self.actors
-            .iter_mut()
-            .find(|a| a.id == id && !a.pending_destroy)
+        let place = self.places.find(&self.actors, id)?;
+        Some(&mut self.actors[place]).filter(|a| !a.pending_destroy)
     }
 
     pub fn find_actor_by_name(&self, name: &str) -> Option<&Actor> {
@@ -451,8 +453,8 @@ end
     }
 
     pub fn mark_destroy(&mut self, id: ActorId) {
-        if let Some(actor) = self.actors.iter_mut().find(|a| a.id == id) {
-            actor.pending_destroy = true;
+        if let Some(place) = self.places.find(&self.actors, id) {
+            self.actors[place].pending_destroy = true;
         }
     }
 
@@ -502,6 +504,14 @@ end
             if !actor.enabled || actor.pending_destroy {
                 continue;
             }
+            let shake = actor
+                .components
+                .iter()
+                .find_map(|c| match &c.kind {
+                    ComponentKind::Player(p) if c.active => Some(p.shake.turn()),
+                    _ => None,
+                })
+                .unwrap_or(ad_core::Quat::IDENTITY);
             if let Some(p) = actor.components.iter().find_map(|c| match &c.kind {
                 ComponentKind::Player(p) if c.active && p.third_person => Some(p),
                 _ => None,
@@ -510,7 +520,7 @@ end
                 let near = 0.25;
                 // A chosen view may look at the whole world from above.
                 let (fov, far) = p.camera_view.map_or((p.camera_fov, 1200.0), |(_, _, fov)| (fov, 2600.0));
-                return Some((pos, rot, fov, near, far));
+                return Some((pos, rot * shake, fov, near, far));
             }
             if let Some((comp, cam)) = actor.primary_camera() {
                 if !cam.scene.visible {
@@ -518,7 +528,7 @@ end
                 }
                 let mat = actor.component_world_matrix(comp);
                 let (_scale, rot, pos) = mat.to_scale_rotation_translation();
-                return Some((pos, rot, cam.fov_deg, cam.near_plane, cam.far_plane));
+                return Some((pos, rot * shake, cam.fov_deg, cam.near_plane, cam.far_plane));
             }
         }
         None

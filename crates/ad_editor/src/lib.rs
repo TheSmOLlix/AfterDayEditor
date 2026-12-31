@@ -28,6 +28,7 @@ mod github;
 mod gizmo;
 mod keyboard;
 mod projects;
+mod script_help;
 mod script_window;
 mod settings;
 mod tablet;
@@ -1434,6 +1435,29 @@ impl GpuApp {
                         .log
                         .error("Explorer", format!("Create actor failed: {error}")),
                 }
+            }
+            UiCommand::SaveAsActorAsset(id) => {
+                let Some(actor) = self.world.find_actor(id) else {
+                    return;
+                };
+                let folder = self.ui_state.active_project_path.join("Content");
+                let path = unique_actor_asset_path(&folder.join(format!("{}.adactor.json", ui::safe_asset_name(&actor.name))));
+                let mut template = actor.clone();
+                template.prefab_path = None;
+                template.root_transform.position = Vec3::ZERO;
+                let saved = serde_json::to_string_pretty(&template).map_err(anyhow::Error::from).and_then(|json| {
+                    fs::create_dir_all(&folder)?;
+                    Ok(fs::write(&path, json)?)
+                });
+                match saved {
+                    Ok(()) => {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        let text = format!("Saved a template. In a script: World.spawn(\"Content/{name}\", x, y, z)");
+                        self.log.info("Explorer", text);
+                    }
+                    Err(error) => self.log.error("Explorer", format!("Could not save the template: {error}")),
+                }
+                self.scan_assets();
             }
             UiCommand::ImportAssets { sources, folder } => {
                 for source in sources {

@@ -4,7 +4,7 @@ use glam::camera::rh::{proj::directx, view as rh_view};
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
-use crate::cull::{frustum_planes, join_parts, sphere_visible, Draw, Item, Part, View, MAX_DRAWN};
+use crate::cull::{Casters, frustum_planes, join_parts, sphere_visible, Draw, Item, Part, View, MAX_DRAWN};
 use crate::gpu_types::{
     BloomUniforms, ClassicUniforms, FrameUniforms, GpuPointLight, GpuTerrainMaterial,
     IblBakeUniforms, InstanceData, PassUniforms, SsaoUniforms, TaaUniforms,
@@ -17,6 +17,7 @@ use crate::debug;
 use crate::gpu_timer::GpuTimer;
 use crate::scene_pipelines::{Needs, ScenePipelines, SceneShaders, Surface};
 use crate::skinning::{MAX_JOINTS_PER_SKELETON, MAX_SKINNED_INSTANCES};
+use crate::probe::{self, Probe};
 use crate::point_shadows::{PointShadowCaster, PointShadows, MAX_POINT_SHADOWS};
 use crate::spot_lights::{PlacedSpot, SpotFrame, SpotLights};
 
@@ -32,8 +33,11 @@ const SHADOW_CASCADES: u32 = 3;
 struct ShadowKept {
     sun: Vec3,
     forward: Vec3,
+    up: Vec3,
     position: Vec3,
     reach: f32,
+    /// Half of the angle of view, as its tangent.
+    wide: f32,
     view_proj: glam::Mat4,
 }
 
@@ -44,6 +48,9 @@ struct ShadowsKept {
 
 /// A browser counts as one: that is where it is slowest.
 const ON_PHONE: bool = cfg!(any(target_os = "android", target_os = "ios", target_arch = "wasm32"));
+
+/// Light before it is made fit for a screen.
+pub(crate) const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 const MAX_INSTANCES: usize = 16384;
 const MAX_POINT_LIGHTS: usize = 32;
@@ -134,13 +141,6 @@ struct ViewportTargets {
     hdr_prev: wgpu::Texture,
     #[allow(dead_code)]
     hdr_prev_view: wgpu::TextureView,
-    #[allow(dead_code)]
-    probe_tex: wgpu::Texture,
-    probe_views: Vec<wgpu::TextureView>,
-    #[allow(dead_code)]
-    probe_cube_view: wgpu::TextureView,
-    probe_depth_view: wgpu::TextureView,
-    probe_velocity_view: wgpu::TextureView,
     velocity_view: wgpu::TextureView,
     taa_history_textures: [wgpu::Texture; 2],
     taa_history_views: [wgpu::TextureView; 2],
@@ -202,6 +202,7 @@ pub struct AfterDayRenderer {
     linear_sampler: wgpu::Sampler,
     shadow_sampler: wgpu::Sampler,
     frame_uniform_buf: wgpu::Buffer,
+    probe: Probe,
     depth_pass_uniform_buf: wgpu::Buffer,
     shadow_pass_uniform_bufs: Vec<wgpu::Buffer>,
     ssao_uniform_buf: wgpu::Buffer,
@@ -212,7 +213,7 @@ pub struct AfterDayRenderer {
     point_shadows: PointShadows,
     paint_layer: PaintLayerGpu,
     /// Where every strand was in the last frame.
-    prev_strands: HashMap<uuid::Uuid, Vec<Vec3>>,
+    prev_strands: ad_core::FastMap<uuid::Uuid, Vec<Vec3>>,
     instances_buf: wgpu::Buffer,
     skin_matrices_buf: wgpu::Buffer,
     terrain_materials_buf: wgpu::Buffer,
@@ -220,7 +221,7 @@ pub struct AfterDayRenderer {
     /// Which terrain, and which revision of it, each part of the buffer holds.
     boot_prints_held: Vec<[f32; 5]>,
     ground_points_held: Vec<Option<(uuid::Uuid, u64)>>,
-    terrain_meshes: HashMap<uuid::Uuid, (u64, Vec<GpuMesh>)>,
+    terrain_meshes: ad_core::FastMap<uuid::Uuid, (u64, Vec<GpuMesh>)>,
     material_textures: MaterialTextures,
     material_sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
@@ -283,8 +284,8 @@ pub struct AfterDayRenderer {
     last_frame: FrameUniforms,
     prev_view_proj: glam::Mat4,
     history_valid: bool,
-    prev_component_models: HashMap<uuid::Uuid, glam::Mat4>,
-    prev_skins: HashMap<uuid::Uuid, Vec<[[f32; 4]; 4]>>,
+    prev_component_models: ad_core::FastMap<uuid::Uuid, glam::Mat4>,
+    prev_skins: ad_core::FastMap<uuid::Uuid, Vec<[[f32; 4]; 4]>>,
 
     pub stats_drawn: u32,
     pub stats_culled: u32,
@@ -970,6 +971,7 @@ impl AfterDayRenderer {
         );
 
         let ocean_and_lines = crate::water_lines::OceanAndLines::new(device, &frame_bgl);
+        let probe = Probe::new(device, std::mem::size_of::<FrameUniforms>() as u64);
         let targets = Self::create_targets(
             device,
             initial_width.max(64),
@@ -979,6 +981,7 @@ impl AfterDayRenderer {
             &shadow_view,
             &ibl_cube_view,
             &frame_uniform_buf,
+            &probe,
             &ssao_uniform_buf,
             &taa_uniform_buf,
             &tonemap_uniform_buf,
@@ -999,6 +1002,7 @@ impl AfterDayRenderer {
             linear_sampler,
             shadow_sampler,
             frame_uniform_buf,
+            probe,
             depth_pass_uniform_buf,
             shadow_pass_uniform_bufs,
             ssao_uniform_buf,
@@ -1008,14 +1012,14 @@ impl AfterDayRenderer {
             spot_lights,
             point_shadows,
             paint_layer,
-            prev_strands: HashMap::new(),
+            prev_strands: Default::default(),
             instances_buf,
             skin_matrices_buf,
             terrain_materials_buf,
             ground_points_buf,
             boot_prints_held: Vec::new(),
             ground_points_held: vec![None; MAX_TERRAINS],
-            terrain_meshes: HashMap::new(),
+            terrain_meshes: Default::default(),
             material_textures,
             material_sampler,
             nearest_sampler,
@@ -1084,8 +1088,8 @@ impl AfterDayRenderer {
             },
             prev_view_proj: glam::Mat4::IDENTITY,
             history_valid: false,
-            prev_component_models: HashMap::new(),
-            prev_skins: HashMap::new(),
+            prev_component_models: Default::default(),
+            prev_skins: Default::default(),
             stats_drawn: 0,
             stats_culled: 0,
             stats_lod: [0; 3],
@@ -1183,6 +1187,7 @@ impl AfterDayRenderer {
             &self.shadow_view,
             &self.ibl_cube_view,
             &self.frame_uniform_buf,
+            &self.probe,
             &self.ssao_uniform_buf,
             &self.taa_uniform_buf,
             &self.tonemap_uniform_buf,
@@ -1334,6 +1339,7 @@ impl AfterDayRenderer {
         };
         let mut sun_view_projs = [glam::Mat4::IDENTITY; 3];
         let mut shadow_texels = [0.0; 3];
+        let mut shadow_depths = [0.0; 3];
         for c in 0..3 {
             let d_near = if c == 0 { csm_near } else { splits[c - 1] };
             let d_far = splits[c];
@@ -1366,13 +1372,14 @@ impl AfterDayRenderer {
             let anchor = light_view.transform_point3((camera.position / 32.0).round() * 32.0);
             light_view.w_axis.x += (anchor.x / texel).round() * texel - anchor.x;
             light_view.w_axis.y += (anchor.y / texel).round() * texel - anchor.y;
+            shadow_depths[c] = 2.0 * radius + 200.0;
             let light_proj = directx::orthographic(
                 -radius,
                 radius,
                 -radius,
                 radius,
                 0.1,
-                2.0 * radius + 200.0,
+                shadow_depths[c],
             );
             sun_view_projs[c] = light_proj * light_view;
         }
@@ -1392,14 +1399,18 @@ impl AfterDayRenderer {
                 let old = &kept.maps[c];
                 let still = old.sun.dot(sun_dir) > 0.99999
                     && old.forward.dot(cam_forward) > 0.9976
+                    && old.up.dot(cam_up) > 0.9976
                     && old.position.distance(camera.position) < splits[c] * 0.03
+                    && old.wide > tan_half_fov * 0.97
                     && old.reach == splits[c];
                 if due || !still {
                     kept.maps[c] = ShadowKept {
                         sun: sun_dir,
                         forward: cam_forward,
+                        up: cam_up,
                         position: camera.position,
                         reach: splits[c],
+                        wide: tan_half_fov,
                         view_proj: sun_view_projs[c],
                     };
                 } else {
@@ -1412,7 +1423,20 @@ impl AfterDayRenderer {
 
         // Gather mesh instances grouped by shape for instanced rendering (with frustum culling).
         let mut cam_planes = frustum_planes(unjittered_view_proj);
-        let mut sun_planes_all = sun_view_projs.map(frustum_planes);
+        let sun_maps = sun_view_projs.map(frustum_planes);
+        let mut sun_casters: [Casters; 3] = std::array::from_fn(|c| {
+            // A map is kept while the camera goes on a little and turns by up to four degrees.
+            let wider = |tan: f32| (tan.atan() + 0.1).min(1.5).tan();
+            let (up, side) = (wider(tan_half_fov), wider(tan_half_fov * aspect));
+            let spare = splits[c] * 0.05 + 0.5;
+            let from = if c == 0 { 0.0 } else { splits[c - 1] * 0.95 };
+            let proj = directx::perspective(2.0 * up.atan(), side / up, 0.05, 1000.0);
+            let mut seen = frustum_planes(proj * view).map(|p| p + Vec3::ZERO.extend(spare));
+            let here = cam_forward.dot(camera.position);
+            seen[4] = cam_forward.extend(spare - here - from);
+            seen[5] = (-cam_forward).extend(here + splits[c] * 1.05 + spare);
+            Casters { map: sun_maps[c], seen, fall: -sun_dir * shadow_depths[c] }
+        });
         if let Some(other) = &options.frozen {
             let view =
                 rh_view::look_to_mat4(other.position, other.rotation * Vec3::NEG_Z, other.rotation * Vec3::Y);
@@ -1423,7 +1447,7 @@ impl AfterDayRenderer {
         if options.no_culling {
             // Planes that everything lies in front of.
             cam_planes = [Vec3::ZERO.extend(1.0); 6];
-            sun_planes_all = [cam_planes; 3];
+            sun_casters = [Casters::all(cam_planes); 3];
         }
         let mut drawn_count = 0u32;
         let mut culled_count = 0u32;
@@ -1450,12 +1474,12 @@ impl AfterDayRenderer {
         let mut spots: Vec<PlacedSpot> = Vec::new();
         // A phone smooths nothing over frames and needs no yesterday.
         let remembers = !self.mobile || options.view == debug::View::Motion;
-        let mut next_models: HashMap<uuid::Uuid, glam::Mat4> = HashMap::new();
-        let mut next_skins: HashMap<uuid::Uuid, Vec<[[f32; 4]; 4]>> = HashMap::new();
+        let mut next_models: ad_core::FastMap<uuid::Uuid, glam::Mat4> = Default::default();
+        let mut next_skins: ad_core::FastMap<uuid::Uuid, Vec<[[f32; 4]; 4]>> = Default::default();
         let mut skin_upload: Vec<[[f32; 4]; 4]> = Vec::new();
         let mut prev_skin_upload: Vec<[[f32; 4]; 4]> = Vec::new();
         let mut skin_slots_used = 0usize;
-        let mut next_strands: HashMap<uuid::Uuid, Vec<Vec3>> = HashMap::new();
+        let mut next_strands: ad_core::FastMap<uuid::Uuid, Vec<Vec3>> = Default::default();
         let mut ocean_draw: Option<(&ad_world::OceanComponent, f32)> = None;
         let mut line_draws: Vec<&ad_world::LineComponent> = Vec::new();
         let mut card_draws: Vec<&ad_world::ParticleComponent> = Vec::new();
@@ -1475,8 +1499,10 @@ impl AfterDayRenderer {
             }
         }
         let probes = world.environment.post_process.probes;
+        let probe_side = probes
+            .then(|| probe::Side::of_frame(self.frame_index, camera.position, camera.near_plane, camera.far_plane));
         let unseen = |center: Vec3, radius: f32| {
-            !probes && !lamps.iter().any(|(at, reach)| at.distance(center) < reach + radius)
+            !probe_side.as_ref().is_some_and(|side| side.sees(center, radius)) && !lamps.iter().any(|(at, reach)| at.distance(center) < reach + radius)
         };
 
         let own_player = world
@@ -1525,6 +1551,31 @@ impl AfterDayRenderer {
                                 owners
                             },
                         };
+                        let custom_id = sm
+                            .mesh_asset
+                            .map(|id| id.0)
+                            .filter(|id| self.meshes.custom.contains_key(id));
+                        let gpu_mesh = self.meshes.get_batch(sm.shape, custom_id);
+                        // Bones that a script has moved may carry the mesh far from where it rests.
+                        let moved: f32 = actor_animator
+                            .map_or(0.0, |anim| anim.bones.values().map(|b| b.offset.length()).sum());
+                        // Most of a big level is out of sight. A ball it fits into however it is
+                        // turned shows that without working out its place: that is where the
+                        // time goes.
+                        let (root, local) = (&actor.root_transform, &sm.scene.relative_transform);
+                        let middle = Vec3::from(gpu_mesh.bounds_center);
+                        let around = (middle.length() + gpu_mesh.bounds_radius + moved)
+                            * local.scale.abs().max_element()
+                            + local.position.length();
+                        let around = around * root.scale.abs().max_element();
+                        if !options.watch
+                            && !sphere_visible(&cam_planes, root.position, around)
+                            && !(sm.cast_shadow && cast_shadows && sun_casters.iter().any(|sun| sun.sees(root.position, around)))
+                            && unseen(root.position, around)
+                        {
+                            culled_count += 1;
+                            continue;
+                        }
                         let model = actor.component_world_matrix(comp);
                         let prev_model = if self.history_valid {
                             self.prev_component_models
@@ -1537,28 +1588,20 @@ impl AfterDayRenderer {
                         if remembers {
                             next_models.insert(comp.id.0, model);
                         }
-                        let custom_id = sm
-                            .mesh_asset
-                            .map(|id| id.0)
-                            .filter(|id| self.meshes.custom.contains_key(id));
-                        let gpu_mesh = self.meshes.get_batch(sm.shape, custom_id);
-                        let world_center = model.transform_point3(Vec3::from(gpu_mesh.bounds_center));
+                        let world_center = model.transform_point3(middle);
                         let max_scale = model
                             .x_axis
                             .truncate()
                             .length()
                             .max(model.y_axis.truncate().length())
                             .max(model.z_axis.truncate().length());
-                        // Bones that a script has moved may carry the mesh far from where it rests.
-                        let moved: f32 = actor_animator
-                            .map_or(0.0, |anim| anim.bones.values().map(|b| b.offset.length()).sum());
                         let world_radius = (gpu_mesh.bounds_radius + moved) * max_scale;
                         let in_cam = sphere_visible(&cam_planes, world_center, world_radius);
                         let in_sun = sm.cast_shadow
                             && cast_shadows
-                            && sun_planes_all
+                            && sun_casters
                                 .iter()
-                                .any(|sp| sphere_visible(sp, world_center, world_radius));
+                                .any(|sun| sun.sees(world_center, world_radius));
                         let dist = camera.position.distance(world_center);
                         // Low-poly art shows its missing edges soon, so Godot's look keeps them longer.
                         let ratio = dist / world_radius.max(0.5) * if classic { 0.25 } else { 1.0 };
@@ -2173,9 +2216,9 @@ impl AfterDayRenderer {
                                 let in_cam = sphere_visible(&cam_planes, world_center, world_radius);
                                 let in_sun = t.cast_shadow
                                     && cast_shadows
-                                    && sun_planes_all
+                                    && sun_casters
                                         .iter()
-                                        .any(|sp| sphere_visible(sp, world_center, world_radius));
+                                        .any(|sun| sun.sees(world_center, world_radius));
                                 let dist = camera.position.distance(world_center);
                                 let ratio = dist / world_radius.max(1.0);
                                 let lod = if ratio < 3.5 {
@@ -2454,7 +2497,7 @@ impl AfterDayRenderer {
         let mut sun_draws: Vec<Vec<Draw>> = (0..SHADOW_CASCADES as usize)
             .map(|c| {
                 let due = shadow_due[c] && cast_shadows;
-                drawn_by(if due { View::Shadow { planes: sun_planes_all[c], least: if options.no_culling { 0.0 } else { shadow_texels[c] } } } else { View::Kept })
+                drawn_by(if due { View::Shadow { casters: sun_casters[c], least: if options.no_culling { 0.0 } else { shadow_texels[c] } } } else { View::Kept })
             })
             .collect();
         // Half a pixel, a metre away.
@@ -2475,7 +2518,7 @@ impl AfterDayRenderer {
             spot_frame.shadow_views.iter().map(|m| drawn_by(View::shadow(*m))).collect();
         let mut point_draws: Vec<Vec<Draw>> =
             point_views.iter().map(|m| drawn_by(View::shadow(*m))).collect();
-        let probe_draws = drawn_by(if probes { View::Around } else { View::Kept });
+        let probe_draws = drawn_by(probe_side.as_ref().map_or(View::Kept, |side| side.view()));
         // Shadow maps know no materials.
         let join = |draws: Vec<Draw>| {
             let part = |batch: usize| {
@@ -2936,8 +2979,8 @@ impl AfterDayRenderer {
             );
         }
 
-        if pp.probes {
-            self.render_probe_face(queue, encoder, camera, needs, &batches, &probe_draws);
+        if let Some(side) = &probe_side {
+            self.render_probe_side(queue, encoder, camera, needs, side, &batches, &probe_draws);
         }
 
         // 5b. Temporal Anti-Aliasing (TAA) -> writes resolved HDR and copies back to hdr_texture
@@ -2986,11 +3029,11 @@ impl AfterDayRenderer {
             );
             self.targets.taa_output_index = 1 - out_idx;
             self.history_valid = true;
-            self.frame_index = self.frame_index.wrapping_add(1);
         } else {
             // Whoever wants to see how things move needs to know where they were.
             self.history_valid = options.view == debug::View::Motion;
         }
+        self.frame_index = self.frame_index.wrapping_add(1);
         // 5c. Lines and sparks: averaged over frames they would be gone, so they come after that.
         if !self.mobile && self.ocean_and_lines.has_lines() {
             let mut pass = self.scene_pass(encoder, ("LinesPass", "Linie"), needs, false, false, true);
@@ -3105,57 +3148,42 @@ impl AfterDayRenderer {
         }
     }
 
-    fn render_probe_face(
-        &mut self,
+    #[allow(clippy::too_many_arguments)]
+    fn render_probe_side(
+        &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         camera: &CameraView,
         needs: Needs,
+        side: &probe::Side,
         batches: &[DrawBatch],
         draws: &[Draw],
     ) {
-        let face = (self.frame_index % 6) as usize;
-        let dirs = [
-            (Vec3::X, Vec3::NEG_Y),
-            (Vec3::NEG_X, Vec3::NEG_Y),
-            (Vec3::Y, Vec3::Z),
-            (Vec3::NEG_Y, Vec3::NEG_Z),
-            (Vec3::Z, Vec3::NEG_Y),
-            (Vec3::NEG_Z, Vec3::NEG_Y),
-        ];
-        let (dir, up) = dirs[face];
-        let view = rh_view::look_to_mat4(camera.position, dir, up);
-        let proj = directx::perspective(
-            std::f32::consts::FRAC_PI_2,
-            1.0,
-            camera.near_plane,
-            camera.far_plane,
-        );
-        let view_proj = proj * view;
+        let (view_proj, dir) = (side.view_proj, side.direction);
         let mut probe = self.last_frame;
         probe.view_proj = view_proj.to_cols_array_2d();
         probe.inv_view_proj = view_proj.inverse().to_cols_array_2d();
         probe.unjittered_view_proj = probe.view_proj;
         probe.prev_view_proj = probe.view_proj;
         probe.camera_forward = [dir.x, dir.y, dir.z, 0.0];
-        probe.screen_params = [64.0, 64.0, camera.near_plane, camera.far_plane];
+        probe.screen_params = [probe::SIZE as f32, probe::SIZE as f32, camera.near_plane, camera.far_plane];
         probe.spot_params[2] = 0.0;
         probe.cascade_splits[3] = 0.0;
-        queue.write_buffer(&self.frame_uniform_buf, 0, bytemuck::bytes_of(&probe));
+        queue.write_buffer(&self.probe.uniforms, 0, bytemuck::bytes_of(&probe));
 
         {
             let attachments = [
                 Some(wgpu::RenderPassColorAttachment {
-                    view: &self.targets.probe_views[face],
+                    view: &self.probe.color,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Store,
                     },
                 }),
                 Some(wgpu::RenderPassColorAttachment {
-                    view: &self.targets.probe_velocity_view,
+                    view: &self.probe.velocity,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -3168,7 +3196,7 @@ impl AfterDayRenderer {
                 label: Some("ProbeFacePass"),
                 color_attachments: &attachments[..if needs.motion { 2 } else { 1 }],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.targets.probe_depth_view,
+                    view: &self.probe.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,
@@ -3183,11 +3211,7 @@ impl AfterDayRenderer {
             pass.set_bind_group(1, &self.instance_bind_group, &[]);
             self.draw_solid(&mut pass, &self.scene_pipelines[&needs], batches, draws);
         }
-        queue.write_buffer(
-            &self.frame_uniform_buf,
-            0,
-            bytemuck::bytes_of(&self.last_frame),
-        );
+        self.probe.keep(encoder, side);
     }
 
     /// A pass over the picture of the scene. Without `motion` nobody reads how things moved, so
@@ -3274,6 +3298,7 @@ impl AfterDayRenderer {
         shadow_view: &wgpu::TextureView,
         ibl_cube_view: &wgpu::TextureView,
         frame_uniform_buf: &wgpu::Buffer,
+        probe: &Probe,
         ssao_uniform_buf: &wgpu::Buffer,
         taa_uniform_buf: &wgpu::Buffer,
         tonemap_uniform_buf: &wgpu::Buffer,
@@ -3400,36 +3425,6 @@ impl AfterDayRenderer {
             wgpu::TextureFormat::Rgba16Float,
         );
         let hdr_prev_view = hdr_prev.create_view(&wgpu::TextureViewDescriptor::default());
-        let probe_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("LocalProbe"),
-            size: wgpu::Extent3d {
-                width: 64,
-                height: 64,
-                depth_or_array_layers: 6,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let probe_cube_view = probe_tex.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("LocalProbeCube"),
-            dimension: Some(wgpu::TextureViewDimension::Cube),
-            ..Default::default()
-        });
-        let probe_views = (0..6)
-            .map(|face| {
-                probe_tex.create_view(&wgpu::TextureViewDescriptor {
-                    label: Some("LocalProbeFace"),
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: face,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                })
-            })
-            .collect();
         let velocity_tex = create_color_tex(
             device,
             "VelocityBuffer",
@@ -3665,7 +3660,7 @@ impl AfterDayRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 14,
-                    resource: wgpu::BindingResource::TextureView(&probe_cube_view),
+                    resource: wgpu::BindingResource::TextureView(&probe.cube),
                 },
             ],
         });
@@ -3675,7 +3670,7 @@ impl AfterDayRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: frame_uniform_buf.as_entire_binding(),
+                    resource: probe.uniforms.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -3774,34 +3769,6 @@ impl AfterDayRenderer {
             hdr_view,
             hdr_prev,
             hdr_prev_view,
-            probe_tex,
-            probe_views,
-            probe_cube_view,
-            probe_depth_view: {
-                let tex = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("ProbeDepth"),
-                    size: wgpu::Extent3d {
-                        width: 64,
-                        height: 64,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Depth32Float,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                });
-                tex.create_view(&wgpu::TextureViewDescriptor::default())
-            },
-            probe_velocity_view: create_color_tex(
-                device,
-                "ProbeVelocity",
-                64,
-                64,
-                wgpu::TextureFormat::Rg16Float,
-            )
-            .create_view(&wgpu::TextureViewDescriptor::default()),
             velocity_view,
             taa_history_textures: [taa_hist_0, taa_hist_1],
             taa_history_views: [taa_view_0, taa_view_1],
@@ -4012,7 +3979,7 @@ fn sampler_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGrou
 }
 
 #[allow(clippy::too_many_arguments)]
-fn create_fullscreen_pipeline(
+pub(crate) fn create_fullscreen_pipeline(
     device: &wgpu::Device,
     label: &str,
     layout: &wgpu::PipelineLayout,

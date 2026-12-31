@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use ad_core::{EulerRot, Quat, Vec3};
+use ad_core::{EulerRot, FastMap, FastSet, Quat, Vec3};
 use ad_world::{
     ActorId, ColliderShape, ComponentKind, RigidBodyComponent, RigidBodyMode, TerrainComponent,
     World,
@@ -33,6 +33,8 @@ struct BodyRecord {
     lock_rotation: bool,
     is_trigger: bool,
     mesh_path: String,
+    /// Where the actor was when the body was last brought there, or it by the body.
+    at: ad_core::Transform,
 }
 
 impl BodyRecord {
@@ -80,11 +82,11 @@ impl TerrainBodyRecord {
 
 pub struct PhysicsRuntime {
     world: PhysicsWorld,
-    actor_bodies: HashMap<ActorId, BodyRecord>,
-    terrain_colliders: HashMap<ActorId, TerrainBodyRecord>,
-    collider_to_actor: HashMap<ColliderHandle, ActorId>,
+    actor_bodies: FastMap<ActorId, BodyRecord>,
+    terrain_colliders: FastMap<ActorId, TerrainBodyRecord>,
+    collider_to_actor: FastMap<ColliderHandle, ActorId>,
     mesh_paths: HashMap<uuid::Uuid, std::path::PathBuf>,
-    implicit_meshes: HashMap<ActorId, BodyRecord>,
+    implicit_meshes: FastMap<ActorId, BodyRecord>,
     accumulator: f32,
 }
 
@@ -98,11 +100,11 @@ impl PhysicsRuntime {
     pub fn new() -> Self {
         Self {
             world: PhysicsWorld::new(),
-            actor_bodies: HashMap::new(),
-            terrain_colliders: HashMap::new(),
-            collider_to_actor: HashMap::new(),
+            actor_bodies: Default::default(),
+            terrain_colliders: Default::default(),
+            collider_to_actor: Default::default(),
             mesh_paths: HashMap::new(),
-            implicit_meshes: HashMap::new(),
+            implicit_meshes: Default::default(),
             accumulator: 0.0,
         }
     }
@@ -152,66 +154,79 @@ impl PhysicsRuntime {
     }
 
     pub fn sync_from_world(&mut self, world: &mut World) {
-        let mut live_ids = HashSet::new();
+        // A big level is many megabytes, and nearly all of it stays as it is: one look at every
+        // actor finds the few there is something to do for.
+        let mut todo = Vec::new();
+        // How many of the bodies there are still wanted.
+        let (mut bodies_kept, mut terrains_kept, mut implicit_kept) = (0, 0, 0);
         let mut stale_ids = Vec::new();
-        let mut live_terrains = HashSet::new();
         let mut stale_terrains = Vec::new();
-
-        for actor in &world.actors {
+        for (index, actor) in world.actors.iter().enumerate() {
             if !actor.enabled || actor.pending_destroy {
                 continue;
             }
-            if let Some(rb) = actor_rigid_body(actor) {
-                live_ids.insert(actor.id);
-                let scale = actor.root_transform.scale.abs().max(Vec3::splat(0.01));
-                if let Some(rec) = self.actor_bodies.get(&actor.id) {
-                    if !rec.matches(rb, scale, actor.remote) {
-                        stale_ids.push(actor.id);
-                    }
-                }
-            }
+            let mut changed = false;
             if let Some((t, t_pos, t_rot, t_scale)) = actor_terrain(actor) {
-                live_terrains.insert(actor.id);
-                if let Some(rec) = self.terrain_colliders.get(&actor.id) {
-                    if !rec.matches(t.revision.max(1), t_pos, t_rot, t_scale) {
-                        stale_terrains.push(actor.id);
+                changed = match self.terrain_colliders.get(&actor.id) {
+                    Some(rec) => {
+                        terrains_kept += 1;
+                        let same = rec.matches(t.revision.max(1), t_pos, t_rot, t_scale);
+                        if !same {
+                            stale_terrains.push(actor.id);
+                        }
+                        !same
                     }
-                }
+                    None => true,
+                };
+            }
+            if let Some(rb) = actor_rigid_body(actor) {
+                changed |= match self.actor_bodies.get(&actor.id) {
+                    Some(rec) => {
+                        bodies_kept += 1;
+                        let scale = actor.root_transform.scale.abs().max(Vec3::splat(0.01));
+                        if rec.matches(rb, scale, actor.remote) {
+                            rec.at != actor.root_transform
+                                || rb.pending_linear_velocity.is_some()
+                                || rb.pending_impulse != Vec3::ZERO
+                        } else {
+                            stale_ids.push(actor.id);
+                            true
+                        }
+                    }
+                    None => true,
+                };
+            } else if collides_as_it_looks(actor) {
+                changed |= match self.implicit_meshes.get(&actor.id) {
+                    Some(rec) => {
+                        implicit_kept += 1;
+                        rec.at != actor.root_transform
+                    }
+                    None => true,
+                };
+            }
+            if changed {
+                todo.push(index);
             }
         }
 
-        for id in self.actor_bodies.keys().copied().collect::<Vec<_>>() {
-            if !live_ids.contains(&id) {
-                stale_ids.push(id);
-            }
+        // Bodies of actors that are gone, or that no longer want one.
+        let live = |wanted: fn(&ad_world::Actor) -> bool| -> FastSet<ActorId> {
+            let actors = world.actors.iter().filter(|a| a.enabled && !a.pending_destroy);
+            actors.filter(|a| wanted(a)).map(|a| a.id).collect()
+        };
+        if bodies_kept < self.actor_bodies.len() {
+            let live = live(|a| actor_rigid_body(a).is_some());
+            stale_ids.extend(self.actor_bodies.keys().filter(|id| !live.contains(id)));
         }
-        for id in self.terrain_colliders.keys().copied().collect::<Vec<_>>() {
-            if !live_terrains.contains(&id) {
-                stale_terrains.push(id);
-            }
+        if terrains_kept < self.terrain_colliders.len() {
+            let live = live(|a| actor_terrain(a).is_some());
+            stale_terrains.extend(self.terrain_colliders.keys().filter(|id| !live.contains(id)));
         }
-        let live_implicit: HashSet<ActorId> = world
-            .actors
-            .iter()
-            .filter(|a| {
-                a.enabled
-                    && !a.pending_destroy
-                    && actor_rigid_body(a).is_none()
-                    && !a.tags.iter().any(|t| t == ad_world::actor::NO_COLLISION)
-                    && !a
-                        .components
-                        .iter()
-                        .any(|c| matches!(c.kind, ComponentKind::Player(_)))
-                    && a.primary_mesh().is_some_and(|m| m.mesh_asset.is_some())
-            })
-            .map(|a| a.id)
-            .collect();
-        let stale_implicit: Vec<ActorId> = self
-            .implicit_meshes
-            .keys()
-            .copied()
-            .filter(|id| !live_implicit.contains(id))
-            .collect();
+        let mut stale_implicit: Vec<ActorId> = Vec::new();
+        if implicit_kept < self.implicit_meshes.len() {
+            let live = live(|a| actor_rigid_body(a).is_none() && collides_as_it_looks(a));
+            stale_implicit.extend(self.implicit_meshes.keys().filter(|id| !live.contains(id)));
+        }
 
         let just_loaded = self.actor_bodies.is_empty() && self.terrain_colliders.is_empty();
         let mut new_loose = false;
@@ -236,10 +251,8 @@ impl PhysicsRuntime {
             }
         }
 
-        for actor in &mut world.actors {
-            if !actor.enabled || actor.pending_destroy {
-                continue;
-            }
+        for index in todo {
+            let actor = &mut world.actors[index];
             let actor_id = actor.id;
 
             if let Some((t, t_pos, t_rot, t_scale)) = actor_terrain(actor) {
@@ -284,13 +297,9 @@ impl PhysicsRuntime {
             let scale = actor.root_transform.scale.abs().max(Vec3::splat(0.01));
             let remote = actor.remote;
 
-            let is_player = actor
-                .components
-                .iter()
-                .any(|c| matches!(c.kind, ComponentKind::Player(_)));
+            let at = actor.root_transform;
             if actor_rigid_body(actor).is_none() {
-                let ghost = actor.tags.iter().any(|t| t == ad_world::actor::NO_COLLISION);
-                if !is_player && !ghost {
+                if collides_as_it_looks(actor) {
                     if let Some(path) = actor.primary_mesh().and_then(|mesh| {
                         mesh.mesh_asset
                             .and_then(|id| self.mesh_paths.get(&id.0).cloned())
@@ -330,15 +339,14 @@ impl PhysicsRuntime {
                                     lock_rotation: true,
                                     is_trigger: false,
                                     mesh_path: path.display().to_string(),
+                                    at,
                                 },
                             );
                             had_topology_change = true;
                         }
-                    } else if let Some(rec) = self.implicit_meshes.get(&actor_id) {
-                        if let Some(body) = self.world.bodies.get_mut(rec.body) {
-                            body.set_translation(Vector::new(pos.x, pos.y, pos.z), false);
-                            body.set_rotation(Rotation::from_xyzw(q.x, q.y, q.z, q.w), false);
-                        }
+                    } else if let Some(rec) = self.implicit_meshes.get_mut(&actor_id) {
+                        rec.at = at;
+                        place_fixed(&mut self.world.bodies, rec.body, pos, q);
                     }
                 }
                 }
@@ -370,6 +378,17 @@ impl PhysicsRuntime {
                     .friction(rb.friction)
                     .restitution(rb.restitution)
                     .sensor(rb.is_trigger);
+                // Players and what scripts move are kinematic, and most volumes are fixed. The
+                // physics library would not look at such a pair.
+                let col_builder = if rb.is_trigger {
+                    col_builder.active_collision_types(
+                        ActiveCollisionTypes::default()
+                            | ActiveCollisionTypes::KINEMATIC_FIXED
+                            | ActiveCollisionTypes::KINEMATIC_KINEMATIC,
+                    )
+                } else {
+                    col_builder
+                };
 
                 let (bh, ch) = self.world.insert(rb_builder, col_builder);
                 had_topology_change = true;
@@ -394,27 +413,38 @@ impl PhysicsRuntime {
                         lock_rotation: rb.lock_rotation,
                         is_trigger: rb.is_trigger,
                         mesh_path: rb.mesh_path.clone(),
+                        at,
                     },
                 );
             }
 
-            if let Some(rec) = self.actor_bodies.get(&actor_id) {
-                if let Some(body) = self.world.bodies.get_mut(rec.body) {
-                    match mode {
-                        RigidBodyMode::Fixed => {
-                            body.set_translation(Vector::new(pos.x, pos.y, pos.z), false);
-                            body.set_rotation(Rotation::from_xyzw(q.x, q.y, q.z, q.w), false);
+            if let Some(rec) = self.actor_bodies.get_mut(&actor_id) {
+                let before = std::mem::replace(&mut rec.at, at);
+                let bodies = &mut self.world.bodies;
+                match mode {
+                    RigidBodyMode::Fixed => place_fixed(bodies, rec.body, pos, q),
+                    RigidBodyMode::Kinematic => {
+                        if let Some(body) = bodies.get_mut(rec.body) {
+                            let (to, turn) = place(pos, q);
+                            body.set_next_kinematic_translation(to);
+                            body.set_next_kinematic_rotation(turn);
                         }
-                        RigidBodyMode::Kinematic => {
-                            body.set_next_kinematic_translation(Vector::new(pos.x, pos.y, pos.z));
-                            body.set_next_kinematic_rotation(Rotation::from_xyzw(q.x, q.y, q.z, q.w));
-                        }
-                        RigidBodyMode::Dynamic => {
+                    }
+                    RigidBodyMode::Dynamic => {
+                        if let Some(body) = bodies.get_mut(rec.body) {
+                            // A script has put it somewhere else.
+                            let (to, turn) = place(pos, q);
+                            if before.position != pos {
+                                body.set_translation(to, true);
+                            }
+                            if before.rotation_deg != at.rotation_deg {
+                                body.set_rotation(turn, true);
+                            }
                             if let Some(vel) = rb.pending_linear_velocity.take() {
                                 body.set_linvel(Vector::new(vel.x, vel.y, vel.z), true);
                             }
-                            if rb.pending_impulse.length_squared() > 1e-8 {
-                                let imp = std::mem::take(&mut rb.pending_impulse);
+                            let imp = std::mem::take(&mut rb.pending_impulse);
+                            if imp.length_squared() > 1e-8 {
                                 body.apply_impulse(Vector::new(imp.x, imp.y, imp.z), true);
                             }
                         }
@@ -462,12 +492,24 @@ impl PhysicsRuntime {
             return;
         };
         let dir = rot * Vec3::NEG_Z;
-        if let Some(hit) = self.raycast(pos, dir, 3.2) {
-            if world.local_player().is_none_or(|p| p.id != hit.actor_id) {
-                world.look_actor = Some(hit.actor_id);
-                world.look_distance = hit.distance;
-            }
+        let me = world.local_player().map(|p| p.id);
+        if let Some(hit) = self.look(pos, dir, me) {
+            world.look_actor = Some(hit.actor_id);
+            world.look_distance = hit.distance;
         }
+    }
+
+    /// What somebody sees within reach, but not the own body, which the eyes are in. Trigger
+    /// volumes are only seen where nothing solid is.
+    pub fn look(&self, eyes: Vec3, dir: Vec3, me: Option<ActorId>) -> Option<RaycastHit> {
+        const REACH: f32 = 3.2;
+        let me = me.and_then(|id| self.actor_bodies.get(&id)).map(|rec| rec.body);
+        let others = |filter: QueryFilter<'static>| match me {
+            Some(body) => filter.exclude_rigid_body(body),
+            None => filter,
+        };
+        self.cast(eyes, dir, REACH, others(QueryFilter::default().exclude_sensors()))
+            .or_else(|| self.cast(eyes, dir, REACH, others(QueryFilter::default().exclude_solids())))
     }
 
     fn collect_triggers(&self) -> Vec<(ActorId, ActorId)> {
@@ -530,27 +572,25 @@ impl PhysicsRuntime {
             self.accumulator -= FIXED_DT;
         }
 
-        for actor in &mut world.actors {
-            if !actor.enabled || actor.pending_destroy {
+        for (id, rec) in &mut self.actor_bodies {
+            if rec.mode != RigidBodyMode::Dynamic {
                 continue;
             }
-            let Some(rb) = actor_rigid_body(actor) else {
+            // What sleeps lies where it lay.
+            let Some(body) = self.world.bodies.get(rec.body).filter(|body| !body.is_sleeping()) else {
                 continue;
             };
-            if effective_mode(rb.mode, actor.remote) != RigidBodyMode::Dynamic {
+            let Some(actor) = world.find_actor_mut(*id) else {
                 continue;
-            }
-            if let Some(rec) = self.actor_bodies.get(&actor.id) {
-                if let Some(body) = self.world.bodies.get(rec.body) {
-                    let t = body.translation();
-                    actor.root_transform.position = Vec3::new(t.x, t.y, t.z);
-                    let r = body.rotation();
-                    let q = Quat::from_xyzw(r.x, r.y, r.z, r.w);
-                    let (yaw, pitch, roll) = q.to_euler(EulerRot::YXZ);
-                    actor.root_transform.rotation_deg =
-                        Vec3::new(pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees());
-                }
-            }
+            };
+            let t = body.translation();
+            actor.root_transform.position = Vec3::new(t.x, t.y, t.z);
+            let r = body.rotation();
+            let q = Quat::from_xyzw(r.x, r.y, r.z, r.w);
+            let (yaw, pitch, roll) = q.to_euler(EulerRot::YXZ);
+            actor.root_transform.rotation_deg =
+                Vec3::new(pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees());
+            rec.at = actor.root_transform;
         }
     }
 
@@ -598,6 +638,23 @@ impl PhysicsRuntime {
 }
 
 /// A body that another computer simulates is only shown here, so nothing may push it.
+fn place(pos: Vec3, q: Quat) -> (Vector, Rotation) {
+    (Vector::new(pos.x, pos.y, pos.z), Rotation::from_xyzw(q.x, q.y, q.z, q.w))
+}
+
+/// Moves a body that nothing pushes. One that stays where it is must not even be touched: the
+/// physics library looks again at every body it hands out.
+fn place_fixed(bodies: &mut RigidBodySet, body: RigidBodyHandle, pos: Vec3, q: Quat) {
+    let (to, turn) = place(pos, q);
+    if bodies.get(body).is_some_and(|b| b.translation() == to && *b.rotation() == turn) {
+        return;
+    }
+    if let Some(body) = bodies.get_mut(body) {
+        body.set_translation(to, false);
+        body.set_rotation(turn, false);
+    }
+}
+
 fn effective_mode(mode: RigidBodyMode, remote: bool) -> RigidBodyMode {
     match mode {
         RigidBodyMode::Dynamic if remote => RigidBodyMode::Kinematic,
@@ -655,6 +712,13 @@ fn collider_builder(
             ColliderBuilder::cuboid(he.x, he.y, he.z)
         }
     }
+}
+
+/// Whether the shape of its model is solid although nobody gave it a body.
+fn collides_as_it_looks(actor: &ad_world::Actor) -> bool {
+    actor.primary_mesh().is_some_and(|m| m.mesh_asset.is_some())
+        && !actor.tags.iter().any(|t| t == ad_world::actor::NO_COLLISION)
+        && !actor.components.iter().any(|c| matches!(c.kind, ComponentKind::Player(_)))
 }
 
 fn actor_rigid_body(actor: &ad_world::Actor) -> Option<&RigidBodyComponent> {
@@ -803,6 +867,36 @@ mod tests {
             ball_y >= hill_h + 0.1 && ball_y < hill_h + 1.5,
             "Expected ball to rest on sculpted hill (h={hill_h}), got y={ball_y}"
         );
+    }
+
+    #[test]
+    fn a_falling_thing_can_be_put_elsewhere_by_a_script_even_when_it_sleeps() {
+        let mut world = World::new("Put");
+        let body = |mode, half_extents| ComponentKind::RigidBody(RigidBodyComponent { mode, half_extents, ..Default::default() });
+        let mut floor = Actor::new("Floor", "AActor");
+        floor.root_transform.position.y = -0.5;
+        floor.add_component("Body", body(RigidBodyMode::Fixed, Vec3::new(20.0, 0.5, 20.0)));
+        world.spawn_actor(floor);
+        let mut crate_ = Actor::new("Crate", "AActor");
+        crate_.root_transform.position.y = 1.0;
+        crate_.add_component("Body", body(RigidBodyMode::Dynamic, Vec3::splat(0.5)));
+        let id = world.spawn_actor(crate_);
+        let mut physics = PhysicsRuntime::new();
+        let place = |w: &World| w.find_actor(id).unwrap().root_transform.position;
+        (0..300).for_each(|_| physics.step_world(&mut world, 1.0 / 60.0));
+        assert!((place(&world).y - 0.5).abs() < 0.02, "lies at {}", place(&world));
+
+        world.find_actor_mut(id).unwrap().root_transform.position = Vec3::new(5.0, 3.0, 0.0);
+        physics.step_world(&mut world, 1.0 / 60.0);
+        assert!(place(&world).distance(Vec3::new(5.0, 3.0, 0.0)) < 0.05, "is at {}", place(&world));
+        (0..120).for_each(|_| physics.step_world(&mut world, 1.0 / 60.0));
+        assert!((place(&world) - Vec3::new(5.0, 0.5, 0.0)).length() < 0.05, "fell to {}", place(&world));
+
+        // The floor goes away: what sleeps on it wakes up.
+        world.mark_destroy(world.find_actor_by_name("Floor").unwrap().id);
+        world.flush_destroyed();
+        (0..60).for_each(|_| physics.step_world(&mut world, 1.0 / 60.0));
+        assert!(place(&world).y < -1.0, "still at {}", place(&world));
     }
 
     #[test]

@@ -1,19 +1,22 @@
 mod aot;
+mod events;
 pub mod net;
 pub mod screen;
 mod sweep;
 
 pub use net::NetHub;
 
+use events::Call;
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
-use ad_core::{Color, EngineLog, InputState, Vec3};
+use ad_core::{Color, EngineLog, FastMap, InputState, Vec3};
 use ad_world::{
     ActorId, Audience, BoneMove, ComponentId, ComponentKind, Hearing, HudLine, MeshShape, PaintLayerComponent,
     PlayerComponent, RigidBodyMode, SharedValue, World,
 };
-use mlua::{Function, Lua, RegistryKey, Table, UserData, UserDataMethods};
+use mlua::{AnyUserData, Function, Lua, Table, UserData, UserDataMethods};
 
 #[derive(Default)]
 struct HostState {
@@ -26,8 +29,6 @@ struct HostState {
     shown: BTreeMap<String, SharedValue>,
     /// A script wants to know how loud the players speak.
     listening: bool,
-    /// The actor whose script is running.
-    current: Option<ActorId>,
     physics: ad_physics::PhysicsRuntime,
     fps: f32,
     frame_ms: f32,
@@ -37,6 +38,9 @@ struct HostState {
     aspect: f32,
     mesh_ids: HashMap<String, uuid::Uuid>,
     ui_events: Vec<(String, String)>,
+    events: events::Events,
+    /// How fast the game goes, 1 as usual.
+    speed: f32,
 }
 
 #[derive(Clone)]
@@ -51,6 +55,12 @@ impl HostBridge {
     fn with_state<R>(&self, f: impl FnOnce(&mut HostState) -> R) -> R {
         let mut guard = self.0.lock().expect("HostState mutex poisoned");
         f(&mut guard)
+    }
+}
+
+impl HostBridge {
+    fn actor_name(&self, id: ActorId) -> String {
+        self.with_world(|w| w.find_actor(id).map(|a| a.name.clone()).unwrap_or_default())
     }
 }
 
@@ -1064,6 +1074,8 @@ impl UserData for LuaActorHandle {
             bridge.with_world(|w| w.mark_destroy(this.actor_id));
             Ok(())
         });
+
+        events::add_methods(methods);
     }
 }
 
@@ -1099,8 +1111,10 @@ fn animators(
 }
 
 struct CompiledScript {
-    env_key: RegistryKey,
-    source_hash: u64,
+    env: Table,
+    /// What its functions get as `self`.
+    me: AnyUserData,
+    source: Arc<str>,
     begun_play: bool,
     broken: bool,
 }
@@ -1129,7 +1143,7 @@ impl WorldEyes {
 pub struct LuaRuntime {
     lua: Lua,
     bridge: HostBridge,
-    scripts: HashMap<(ActorId, ComponentId), CompiledScript>,
+    scripts: FastMap<(ActorId, ComponentId), CompiledScript>,
     /// The files of the scripts, and when each was read.
     files: HashMap<String, (web_time::Instant, Option<Arc<str>>)>,
     net: NetHub,
@@ -1144,6 +1158,7 @@ impl LuaRuntime {
     pub fn new() -> anyhow::Result<Self> {
         let lua = Lua::new();
         let bridge = HostBridge(Arc::new(Mutex::new(HostState::default())));
+        bridge.with_state(|st| st.speed = 1.0);
         lua.set_app_data(bridge.clone());
         Self::register_globals(&lua, &bridge)?;
         let net = NetHub::default();
@@ -1151,7 +1166,7 @@ impl LuaRuntime {
         let runtime = Self {
             lua,
             bridge,
-            scripts: HashMap::new(),
+            scripts: Default::default(),
             files: HashMap::new(),
             net,
         };
@@ -1203,7 +1218,9 @@ impl LuaRuntime {
                 hud_bridge.with_state(|st| {
                     // A player's own script writes for that player, others for everybody.
                     let audience = st
+                        .events
                         .current
+                        .map(|(actor, _)| actor)
                         .filter(|id| st.world.find_actor(*id).is_some_and(|a| a.is_player()))
                         .map_or(Audience::Everyone, Audience::Player);
                     st.hud.push(HudLine { text, audience });
@@ -1397,6 +1414,7 @@ impl LuaRuntime {
                 Ok(tbl)
             })?,
         )?;
+        events::add_engine(lua, &engine_tbl, bridge)?;
         globals.set("Engine", engine_tbl)?;
 
         // Shared.name = value on the host; Shared.name everywhere. nil takes it away.
@@ -1479,8 +1497,8 @@ impl LuaRuntime {
             lua.create_function(move |_, args: mlua::Variadic<mlua::Value>| {
                 let joined = args
                     .into_iter()
-                    .map(|v| format!("{v:?}"))
-                    .collect::<Vec<_>>()
+                    .map(|v| v.to_string())
+                    .collect::<mlua::Result<Vec<_>>>()?
                     .join("\t");
                 print_bridge.with_state(|st| st.log.info("Lua", joined));
                 Ok(())
@@ -2254,6 +2272,7 @@ impl LuaRuntime {
             })?,
         )?;
 
+        events::add_world(lua, &world_tbl, bridge)?;
         globals.set("World", world_tbl)?;
         Ok(())
     }
@@ -2333,15 +2352,15 @@ impl LuaRuntime {
 
     pub fn reset(&mut self, world: &mut World, log: &mut EngineLog) {
         self.call_end_play_all(world, log);
-        for (_, compiled) in self.scripts.drain() {
-            let _ = self.lua.remove_registry_value(compiled.env_key);
-        }
+        self.scripts.clear();
         self.files.clear();
         self.bridge.with_state(|st| {
             st.physics.reset();
             st.hud.clear();
             st.shown.clear();
             st.ui_events.clear();
+            st.events.clear();
+            st.speed = 1.0;
             st.listening = false;
             st.time_sec = 0.0;
         });
@@ -2359,8 +2378,14 @@ impl LuaRuntime {
         log: &mut EngineLog,
         dt: f32,
     ) {
-        self.bridge.with_state(|st| st.time_sec += dt);
-        let mut active_scripts: Vec<(ActorId, ComponentId, String, Arc<str>)> = Vec::new();
+        let dt = self.bridge.with_state(|st| {
+            let dt = dt * st.speed;
+            st.time_sec += dt;
+            dt
+        });
+        // With the text of those that are new or changed.
+        let mut active_scripts: Vec<(ActorId, ComponentId, Option<Arc<str>>)> = Vec::new();
+        let now = web_time::Instant::now();
         let project_root = self.bridge.with_state(|st| st.project_root.clone());
         for actor in &world.actors {
             if !actor.enabled || actor.pending_destroy || actor.remote {
@@ -2372,12 +2397,15 @@ impl LuaRuntime {
                 }
                 if let ComponentKind::LuaScript(script) = &comp.kind {
                     if script.enabled {
-                        active_scripts.push((
-                            actor.id,
-                            comp.id,
-                            actor.name.clone(),
-                            script_source(&mut self.files, script, project_root.as_deref()),
-                        ));
+                        let known = self.scripts.get(&(actor.id, comp.id)).map(|known| &known.source);
+                        let file = script_file(&mut self.files, &script.script_path, project_root.as_deref(), now);
+                        let changed = match file {
+                            Some(text) if known.is_some_and(|known| Arc::ptr_eq(known, &text) || **known == *text) => None,
+                            Some(text) => Some(text),
+                            None if known.is_some_and(|known| **known == *script.source) => None,
+                            None => Some(script.source.as_str().into()),
+                        };
+                        active_scripts.push((actor.id, comp.id, changed));
                     }
                 }
             }
@@ -2407,74 +2435,47 @@ impl LuaRuntime {
             st.world = world_tmp;
         }
 
-        for (actor_id, comp_id, actor_name, source) in active_scripts {
+        let mut calls = Vec::new();
+        self.bridge.with_state(|st| st.events.move_things(&mut st.world, dt, &mut calls));
+
+        for (actor_id, comp_id, changed) in active_scripts {
             let key = (actor_id, comp_id);
-            let hash = fast_hash(&source);
-            let needs_compile = self
-                .scripts
-                .get(&key)
-                .map(|c| c.source_hash != hash)
-                .unwrap_or(true);
-
-            if needs_compile {
-                if let Some(old) = self.scripts.remove(&key) {
-                    let _ = self.lua.remove_registry_value(old.env_key);
+            // Another script may have destroyed it by now.
+            let there = self.bridge.with_state(|st| {
+                st.events.current = Some(key);
+                st.world.find_actor(actor_id).is_some()
+            });
+            if !there {
+                continue;
+            }
+            if let Some(source) = changed {
+                self.scripts.remove(&key);
+                self.bridge.with_state(|st| st.events.forget(key));
+                let actor_name = self.bridge.actor_name(actor_id);
+                let env = self.compile_script_env(&actor_name, &source);
+                if let Err(err) = &env {
+                    self.push_error(&script_error(&actor_name, "Compile", err));
                 }
-                match self.compile_script_env(&actor_name, &source) {
-                    Ok(env_key) => {
-                        self.scripts.insert(
-                            key,
-                            CompiledScript {
-                                env_key,
-                                source_hash: hash,
-                                begun_play: false,
-                                broken: false,
-                            },
-                        );
-                    }
-                    Err(err) => {
-                        self.push_error(&script_error(&actor_name, "Compile", &err));
-                        continue;
-                    }
+                // One with a mistake is kept too, or it would be tried again in every step.
+                let broken = env.is_err();
+                let parts = env.or_else(|_| self.lua.create_table()).and_then(|env| {
+                    Ok((env, self.lua.create_userdata(LuaActorHandle { actor_id })?))
+                });
+                if let Ok((env, me)) = parts {
+                    self.scripts.insert(key, CompiledScript { env, me, source, begun_play: broken, broken });
                 }
             }
-
-            let handle = LuaActorHandle { actor_id };
-            self.bridge.with_state(|st| st.current = Some(actor_id));
-            if let Some(entry) = self.scripts.get_mut(&key) {
-                if entry.broken {
-                    continue;
-                }
-                if !entry.begun_play {
-                    entry.begun_play = true;
-                    if let Err(err) =
-                        Self::call_callback(&self.lua, &entry.env_key, "BeginPlay", (handle,))
-                    {
-                        entry.broken = true;
-                        Self::push_error_to(
-                            &self.bridge,
-                            &script_error(&actor_name, "BeginPlay", &err),
-                        );
-                    }
-                }
-                if !entry.broken {
-                    if let Err(err) =
-                        Self::call_callback(&self.lua, &entry.env_key, "Tick", (handle, dt))
-                    {
-                        entry.broken = true;
-                        Self::push_error_to(
-                            &self.bridge,
-                            &script_error(&actor_name, "Tick", &err),
-                        );
-                    }
-                }
+            if self.scripts.get_mut(&key).is_some_and(|script| !std::mem::replace(&mut script.begun_play, true)) {
+                self.call(key, "BeginPlay", ());
             }
+            self.call(key, "Tick", dt);
         }
+        self.run_events(dt, calls);
+        self.end_destroyed();
 
         // Restore world and logs back to caller, and flush destroyed actors.
         {
             let mut st = self.bridge.0.lock().expect("HostState mutex poisoned");
-            st.current = None;
             st.world.flush_destroyed();
             let mut world_tmp = std::mem::take(&mut st.world);
             st.physics.step_world(&mut world_tmp, dt);
@@ -2485,35 +2486,145 @@ impl LuaRuntime {
         }
     }
 
+    /// What happened during this step, once every script has had its turn.
+    fn run_events(&mut self, dt: f32, mut calls: Vec<Call>) {
+        let uses = self.bridge.with_state(|st| {
+            st.events.count(dt, &mut calls);
+            st.events.find_visitors(&st.world, &mut calls);
+            events::find_uses(st)
+        });
+        for (player, targets) in uses {
+            // Only one thing is used at a time.
+            let usable = |id: &ActorId| {
+                let mut scripts = self.scripts_of(*id).into_iter().filter_map(|key| self.scripts.get(&key));
+                scripts.any(|script| !script.broken && script.env.contains_key("OnUse").unwrap_or(false))
+            };
+            if let Some(target) = targets.into_iter().find(usable) {
+                calls.push(Call::Named(target, "OnUse", Some(player)));
+            }
+        }
+        // An answer to a message is delivered at once, but two that never stop talking wait.
+        for _ in 0..8 {
+            self.bridge.with_state(|st| st.events.take_messages(&st.world, &mut calls));
+            if calls.is_empty() {
+                break;
+            }
+            for call in calls.drain(..) {
+                match call {
+                    Call::Own(key, run) => {
+                        let Some(script) = self.scripts.get(&key).filter(|script| !script.broken) else {
+                            continue;
+                        };
+                        let me = script.me.clone();
+                        if self.enter(key) {
+                            self.finish(key, "a timer or movement", run.call::<()>(me));
+                        }
+                    }
+                    Call::Named(actor, name, other) => {
+                        for key in self.scripts_of(actor) {
+                            self.call(key, name, other.map(|actor_id| LuaActorHandle { actor_id }));
+                        }
+                    }
+                    Call::Message { to, from, name, value } => {
+                        for key in self.scripts_of(to) {
+                            let from = LuaActorHandle { actor_id: from };
+                            self.call(key, "OnMessage", (name.as_str(), value.clone(), from));
+                        }
+                    }
+                }
+            }
+        }
+        self.bridge.with_state(|st| st.events.current = None);
+    }
+
+    /// The scripts of an actor that have begun.
+    fn scripts_of(&self, actor: ActorId) -> Vec<events::Owner> {
+        let keys = self.bridge.with_world(|w| {
+            let components = w.find_actor(actor).map(|a| a.components.as_slice()).unwrap_or_default();
+            let scripts = components.iter().filter(|c| c.active && matches!(c.kind, ComponentKind::LuaScript(_)));
+            scripts.map(|c| (actor, c.id)).collect::<Vec<_>>()
+        });
+        keys.into_iter().filter(|key| self.scripts.contains_key(key)).collect()
+    }
+
+    /// Says that this script runs now, if its actor is still there.
+    fn enter(&self, key: events::Owner) -> bool {
+        self.bridge.with_state(|st| {
+            st.events.current = Some(key);
+            st.world.find_actor(key.0).is_some()
+        })
+    }
+
+    /// Calls a function of a script with `self` and `args`, if it has one of that name.
+    fn call(&mut self, key: events::Owner, name: &str, args: impl mlua::IntoLuaMulti) {
+        let Some(script) = self.scripts.get(&key).filter(|script| !script.broken) else {
+            return;
+        };
+        let Ok(function) = script.env.get::<Function>(name) else {
+            return;
+        };
+        let me = script.me.clone();
+        if self.enter(key) {
+            let result = args.into_lua_multi(&self.lua).and_then(|mut args| {
+                args.push_front(mlua::Value::UserData(me));
+                function.call::<()>(args)
+            });
+            self.finish(key, name, result);
+        }
+    }
+
+    /// A script that made a mistake stops.
+    fn finish(&mut self, key: events::Owner, stage: &str, result: mlua::Result<()>) {
+        if let Err(err) = result {
+            if let Some(script) = self.scripts.get_mut(&key) {
+                script.broken = true;
+            }
+            self.push_error(&script_error(&self.bridge.actor_name(key.0), stage, &err));
+        }
+    }
+
+    /// Scripts of actors that are about to go get their `EndPlay`, with `self` still there.
+    fn end_destroyed(&mut self) {
+        let going: Vec<ActorId> = self.bridge.with_world(|w| {
+            let going = w.actors.iter().filter(|a| a.pending_destroy);
+            going.filter(|a| a.components.iter().any(|c| matches!(c.kind, ComponentKind::LuaScript(_)))).map(|a| a.id).collect()
+        });
+        if going.is_empty() {
+            return;
+        }
+        let gone = |world: &mut World, gone: bool| {
+            for actor in world.actors.iter_mut().filter(|a| going.contains(&a.id)) {
+                actor.pending_destroy = gone;
+            }
+        };
+        self.bridge.with_world(|w| gone(w, false));
+        for key in going.iter().flat_map(|id| self.scripts_of(*id)).collect::<Vec<_>>() {
+            self.call(key, "EndPlay", ());
+            self.scripts.remove(&key);
+            self.bridge.with_state(|st| st.events.forget(key));
+        }
+        self.bridge.with_world(|w| gone(w, true));
+    }
+
     pub fn call_end_play_all(&mut self, world: &mut World, log: &mut EngineLog) {
         if self.scripts.is_empty() {
             return;
         }
-        {
-            let mut st = self.bridge.0.lock().expect("HostState mutex poisoned");
-            std::mem::swap(&mut st.world, world);
-            std::mem::swap(&mut st.log, log);
+        let swap = |bridge: &HostBridge, world: &mut World, log: &mut EngineLog| {
+            bridge.with_state(|st| {
+                std::mem::swap(&mut st.world, world);
+                std::mem::swap(&mut st.log, log);
+            });
+        };
+        swap(&self.bridge, world, log);
+        for key in self.scripts.keys().copied().collect::<Vec<_>>() {
+            self.call(key, "EndPlay", ());
         }
-        for ((actor_id, _), entry) in &self.scripts {
-            if entry.begun_play {
-                let handle = LuaActorHandle {
-                    actor_id: *actor_id,
-                };
-                if let Err(err) =
-                    Self::call_callback(&self.lua, &entry.env_key, "EndPlay", (handle,))
-                {
-                    self.push_error(&format!("EndPlay error: {err}"));
-                }
-            }
-        }
-        {
-            let mut st = self.bridge.0.lock().expect("HostState mutex poisoned");
-            std::mem::swap(&mut st.world, world);
-            std::mem::swap(&mut st.log, log);
-        }
+        self.bridge.with_state(|st| st.events.current = None);
+        swap(&self.bridge, world, log);
     }
 
-    fn compile_script_env(&self, label: &str, source: &str) -> mlua::Result<RegistryKey> {
+    fn compile_script_env(&self, label: &str, source: &str) -> mlua::Result<Table> {
         let env = self.lua.create_table()?;
         let meta = self.lua.create_table()?;
         let sandbox = self
@@ -2530,48 +2641,30 @@ impl LuaRuntime {
             .set_environment(env.clone())
             .exec()?;
 
-        self.lua.create_registry_value(env)
-    }
-
-    fn call_callback<A: mlua::IntoLuaMulti>(
-        lua: &Lua,
-        env_key: &RegistryKey,
-        fn_name: &str,
-        args: A,
-    ) -> mlua::Result<()> {
-        let env: Table = lua.registry_value(env_key)?;
-        if let Ok(func) = env.get::<Function>(fn_name) {
-            func.call::<()>(args)?;
-        }
-        Ok(())
+        Ok(env)
     }
 
     fn push_error(&self, message: &str) {
-        Self::push_error_to(&self.bridge, message);
-    }
-
-    fn push_error_to(bridge: &HostBridge, message: &str) {
-        bridge.with_state(|st| st.log.error("Lua", message));
+        self.bridge.with_state(|st| st.log.error("Lua", message));
     }
 }
 
-/// A script file (relative to the project folder) wins over the inline source,
-/// so projects can keep their gameplay in `.lua` files.
-/// The text of a script. Its file is looked at again a few times a second, for whoever is just
-/// changing it; those of a packed game stay as they are.
-fn script_source(
+/// The file of a script (relative to the project folder), which wins over the text in the actor.
+/// It is looked at again a few times a second, for whoever is just changing it; those of a
+/// packed game stay as they are.
+fn script_file(
     files: &mut HashMap<String, (web_time::Instant, Option<Arc<str>>)>,
-    script: &ad_world::LuaScriptComponent,
+    path: &str,
     project_root: Option<&std::path::Path>,
-) -> Arc<str> {
+    now: web_time::Instant,
+) -> Option<Arc<str>> {
     const AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
-    let path: &str = script.script_path.as_ref();
     if path.is_empty() {
-        return script.source.as_str().into();
+        return None;
     }
     if let Some((read, text)) = files.get(path) {
-        if ad_core::files::packed() || read.elapsed() < AGAIN {
-            return text.clone().unwrap_or_else(|| script.source.as_str().into());
+        if ad_core::files::packed() || now.duration_since(*read) < AGAIN {
+            return text.clone();
         }
     }
     let full = project_root.map(|root| root.join(path.trim_start_matches(['/', '\\'])));
@@ -2579,8 +2672,8 @@ fn script_source(
         .and_then(|full| ad_core::files::read_to_string(&full).ok())
         .or_else(|| ad_core::files::read_to_string(path.as_ref()).ok())
         .map(Arc::from);
-    files.insert(path.to_string(), (web_time::Instant::now(), text.clone()));
-    text.unwrap_or_else(|| script.source.as_str().into())
+    files.insert(path.to_string(), (now, text.clone()));
+    text
 }
 
 fn sandbox_table(lua: &Lua) -> anyhow::Result<Table> {
@@ -2634,13 +2727,6 @@ fn script_error(actor: &str, stage: &str, err: &mlua::Error) -> String {
         .map(|n| format!(" line {n}"))
         .unwrap_or_default();
     format!("[{actor}] {stage}{line}: {text} (this script is stopped until it is reloaded)")
-}
-
-fn fast_hash(text: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
 }
 
 #[cfg(test)]

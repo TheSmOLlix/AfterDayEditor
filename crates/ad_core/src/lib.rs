@@ -1,15 +1,17 @@
+mod fast_map;
 pub mod files;
 pub mod notes;
 pub mod tasks;
 pub mod wine;
 
+pub use fast_map::{FastMap, FastSet};
 pub use glam::{EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The number of this engine, counted in hexadecimal: one more with every change that is sent
 /// out. (Cargo, Android and the games on it want decimal versions and keep their own.)
-pub const ENGINE_VERSION: u32 = 0x20;
+pub const ENGINE_VERSION: u32 = 0x21;
 
 /// As it is shown: "0x1B".
 pub fn engine_version() -> String {
@@ -108,6 +110,10 @@ impl Transform {
     }
 
     pub fn rotation_quat(&self) -> Quat {
+        // Most things are not turned at all.
+        if self.rotation_deg == Vec3::ZERO {
+            return Quat::IDENTITY;
+        }
         Quat::from_euler(
             glam::EulerRot::YXZ,
             self.rotation_deg.y.to_radians(),

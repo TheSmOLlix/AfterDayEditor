@@ -12,6 +12,7 @@ pub mod renderer;
 mod scene_pipelines;
 pub mod skinning;
 pub mod point_shadows;
+mod probe;
 pub mod spot_lights;
 pub mod terrain_mesh;
 pub mod water_lines;

@@ -195,10 +195,10 @@ pub struct MeshLibrary {
     pub cylinder: GpuMesh,
     pub torus: GpuMesh,
     /// Imported meshes keyed by asset GUID.
-    pub custom: std::collections::HashMap<uuid::Uuid, GpuMesh>,
+    pub custom: ad_core::FastMap<uuid::Uuid, GpuMesh>,
     pub custom_paths: std::collections::HashMap<uuid::Uuid, std::path::PathBuf>,
-    failed: std::collections::HashSet<uuid::Uuid>,
-    pending: std::collections::HashSet<uuid::Uuid>,
+    failed: ad_core::FastSet<uuid::Uuid>,
+    pending: ad_core::FastSet<uuid::Uuid>,
     tx: Sender<(uuid::Uuid, Result<LoadedMesh, String>)>,
     rx: Receiver<(uuid::Uuid, Result<LoadedMesh, String>)>,
 }

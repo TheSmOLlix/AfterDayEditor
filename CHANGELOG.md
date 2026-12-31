@@ -1,5 +1,32 @@
 # Zmiany
 
+## 0.1.5
+
+**Nowe funkcje skryptów** ([opis i przykłady](https://github.com/TheSmOLlix/AfterDayEditor/blob/main/docs/skrypty.md))
+
+- **Zdarzenia:** `OnUse` (gracz nacisnął E), `OnEnter` i `OnExit` (ktoś wszedł do strefy lub z niej wyszedł), `OnMessage` (wiadomość od innego skryptu). Drzwi to teraz kilka linijek.
+- **Minutniki:** `Engine.after`, `Engine.every` i `Engine.cancel`.
+- **Płynny ruch:** `self:move_to`, `self:turn_to` i `self:scale_to`, z odbiciem, sprężyną i innymi stylami.
+- **Szablony:** `World.spawn` tworzy kopie zapisanego obiektu razem z fizyką i skryptami. Obiekt ze sceny zapisuje przycisk **Save as template** na liście obiektów.
+- **Znaczniki:** pole **Tags** w edytorze, a w skryptach `World.find_by_tag` i `World.find_near`.
+- **Efekty:** `World.explode` rozrzuca przedmioty, `gracz:shake` trzęsie obrazem, `Engine.set_speed` zwalnia czas.
+- **Podpowiedzi przy pisaniu** są przy kursorze, znają wszystkie funkcje silnika i mówią, co robią.
+
+**Szybciej**
+
+- Skrypty i fizyka w dużych scenach: 2000 skryptów z 14,9 do 4,3 ms na klatkę, 4000 ścian z 4,1 do 1,6 ms.
+- Rysowanie: tego, czego nie widać i czego cień nie wpada w obraz, silnik już nie przygotowuje. 10 000 obiektów poza widokiem to 2,6 zamiast 10,5 ms pracy procesora. Pomiary są z komputera.
+
+**Poprawki**
+
+- **Odbicia** pokazują to, co naprawdę stoi wokół. Wcześniej powtarzały widok z kamery, a niebo było w nich czarne, przez co sceny były ciemniejsze.
+- Lustrzane powierzchnie nie mają już kręgów.
+- `gracz:use_target()` i strefy **Trigger** działają dla gracza. Wcześniej wzrok zatrzymywał się na nim samym, a nieruchome strefy go nie widziały.
+- `set_position` przenosi też spadające przedmioty.
+- `print` pisze w logu sam tekst, a błąd w skrypcie pojawia się raz, a nie w każdej klatce.
+- `EndPlay` działa od razu, gdy aktor znika.
+- Lista plików nie przesuwa się już pod palcem. Drugie dotknięcie trafiało w **Delete**.
+
 ## 0.1.4
 
 - **Klawiatura systemowa do tokena GitHuba.** Na tablecie dotknięcie pola otwiera okienko Androida ze zwykłą klawiaturą tabletu i jego wklejaniem.

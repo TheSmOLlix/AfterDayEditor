@@ -73,12 +73,11 @@ impl Actor {
     }
 
     pub fn component_world_matrix(&self, comp: &ActorComponent) -> Mat4 {
-        let local = comp
-            .kind
-            .scene_component()
-            .map(|sc| sc.relative_transform.to_matrix())
-            .unwrap_or(Mat4::IDENTITY);
-        self.root_transform.to_matrix() * local
+        let root = self.root_transform.to_matrix();
+        match comp.kind.scene_component().map(|sc| &sc.relative_transform) {
+            Some(local) if *local != Transform::IDENTITY => root * local.to_matrix(),
+            _ => root,
+        }
     }
 
     pub fn primary_mesh(&self) -> Option<&StaticMeshComponent> {

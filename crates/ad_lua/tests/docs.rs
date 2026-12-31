@@ -149,7 +149,7 @@ fn every_function_is_described_and_nothing_else() {
 
 #[test]
 fn every_function_of_actors_is_described_and_nothing_else() {
-    let source = include_str!("../src/lib.rs");
+    let source = concat!(include_str!("../src/lib.rs"), include_str!("../src/events.rs"));
     let methods: BTreeSet<&str> = source
         .match_indices("methods.add_method(")
         .map(|(at, found)| word(source[at + found.len()..].trim_start().trim_start_matches('"')))

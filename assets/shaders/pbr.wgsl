@@ -929,32 +929,58 @@ fn contact_shadow(world_pos: vec3<f32>, light_dir: vec3<f32>, pixel: vec2<f32>) 
     return shadow;
 }
 
+// Where a place is on the screen, how many metres it is behind what is seen there, and whether it
+// is on the screen at all.
+fn on_screen(place: vec3<f32>) -> vec4<f32> {
+    let clip = frame.view_proj * vec4<f32>(place, 1.0);
+    let uv = clip.xy / max(clip.w, 1e-4) * vec2<f32>(0.5, -0.5) + 0.5;
+    if (clip.w <= frame.screen_params.z || any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
+        return vec4<f32>(0.0);
+    }
+    let dims = vec2<f32>(textureDimensions(scene_depth));
+    let there = metres_away(textureLoad(scene_depth, vec2<i32>(uv * dims), 0));
+    return vec4<f32>(uv, clip.w - there, 1.0);
+}
+
 fn screen_reflect(world_pos: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec4<f32> {
     if (LEAN || frame.spot_params.z < 0.5 || roughness > 0.55) {
         return vec4<f32>(0.0);
     }
-    var pos = world_pos;
-    let step = r * 0.12;
+    // What comes back towards the camera would show the wrong side of things.
+    let away = smoothstep(-0.3, 0.1, dot(r, frame.camera_forward.xyz));
+    if (away <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    var near = 0.0;
+    var step = 0.1;
     for (var i = 0; i < 16; i++) {
-        pos += step * (1.0 + f32(i) * 0.15);
-        let clip = frame.view_proj * vec4<f32>(pos, 1.0);
-        if (clip.w <= 0.0) {
+        let far = near + step;
+        let at = on_screen(world_pos + r * far);
+        if (at.w < 0.5) {
             break;
         }
-        let ndc = clip.xyz / clip.w;
-        let uv = ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
-        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-            break;
+        // It went behind something, and not far behind it: there it is.
+        if (at.z > 0.0 && at.z < step * 1.5 + 0.1) {
+            var before = near;
+            var behind = far;
+            for (var k = 0; k < 5; k++) {
+                let middle = (before + behind) * 0.5;
+                if (on_screen(world_pos + r * middle).z > 0.0) {
+                    behind = middle;
+                } else {
+                    before = middle;
+                }
+            }
+            let hit = on_screen(world_pos + r * behind);
+            // The edge of a thing in front is no mirror image.
+            if (hit.w > 0.5 && hit.z < 0.05 + 0.02 * far) {
+                let edge = smoothstep(vec2<f32>(0.0), vec2<f32>(0.15), min(hit.xy, 1.0 - hit.xy));
+                let seen = textureSampleLevel(scene_hdr, linear_sampler, hit.xy, 0.0).rgb;
+                return vec4<f32>(seen, (1.0 - roughness / 0.55) * edge.x * edge.y * away);
+            }
         }
-        let dims = vec2<i32>(textureDimensions(scene_depth));
-        let px = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - vec2<i32>(1));
-        let depth = textureLoad(scene_depth, px, 0);
-        if (depth < 0.9999 && abs(ndc.z - depth) < 0.02) {
-            let hit = textureSampleLevel(scene_hdr, linear_sampler, uv, 0.0).rgb;
-            let fade = (1.0 - roughness / 0.55) * smoothstep(0.0, 0.15, uv.x) * smoothstep(0.0, 0.15, uv.y)
-                * smoothstep(0.0, 0.15, 1.0 - uv.x) * smoothstep(0.0, 0.15, 1.0 - uv.y);
-            return vec4<f32>(hit, fade);
-        }
+        near = far;
+        step *= 1.28;
     }
     return vec4<f32>(0.0);
 }
@@ -1681,8 +1707,9 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> FsOut {
     let env_brdf = f0 * dfg.x + vec3<f32>(dfg.y * rim);
     var spec_env = textureSampleLevel(ibl_cubemap, linear_sampler, r, roughness * max_ibl_mip).rgb;
     if (!LEAN && frame.camera_forward.w > 0.5) {
-        let probe = textureSampleLevel(probe_cubemap, linear_sampler, r, roughness * max_ibl_mip).rgb;
-        spec_env = mix(spec_env, probe, 0.72);
+        // Where nothing stands, its alpha is 0 and the sky stays.
+        let probe = textureSampleLevel(probe_cubemap, linear_sampler, r, roughness * 5.0);
+        spec_env = spec_env * (1.0 - 0.92 * probe.a) + probe.rgb * 0.92;
     }
     let ssr = screen_reflect(in.world_pos, r, roughness);
     spec_env = mix(spec_env, ssr.rgb, ssr.a);
@@ -1706,8 +1733,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> FsOut {
         let sky_wrap = mix(sky_bot, sky_top, hemi_t) * max(frame.sky_zenith_intensity.w, 0.5) * 0.42;
         irr_diffuse = max(irr_diffuse, sky_wrap);
         if (frame.camera_forward.w > 0.5) {
-            let probe_irr = textureSampleLevel(probe_cubemap, linear_sampler, n, max_ibl_mip).rgb;
-            irr_diffuse = mix(irr_diffuse, probe_irr, 0.65);
+            let probe_irr = textureSampleLevel(probe_cubemap, linear_sampler, n, 5.0);
+            irr_diffuse = irr_diffuse * (1.0 - 0.65 * probe_irr.a) + probe_irr.rgb * 0.65;
         }
         var bounce = vec3<f32>(0.0);
         for (var i = 0u; i < num_lights; i++) {

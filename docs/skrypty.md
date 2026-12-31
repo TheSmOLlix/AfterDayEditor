@@ -1,6 +1,6 @@
 # Skrypty Lua
 
-Skrypt należy do aktora i ma do trzech funkcji. Każdą można pominąć.
+Skrypt należy do aktora. Silnik sam woła jego funkcje, a każdą można pominąć.
 
 ```lua
 function BeginPlay(self)   -- raz, na początku gry
@@ -11,9 +11,11 @@ function Tick(self, dt)    -- przy każdym kroku gry; dt to sekundy od poprzedni
     self:rotate_euler_deg(0, 90 * dt, 0)
 end
 
-function EndPlay(self)     -- na końcu
+function EndPlay(self)     -- na końcu gry albo gdy aktor znika
 end
 ```
+
+Są też [zdarzenia](#zdarzenia): silnik mówi skryptowi, że ktoś wszedł w strefę albo użył aktora.
 
 - `self` to aktor, do którego należy skrypt. Jego funkcje woła się z dwukropkiem: `self:get_position()`.
 - Mnóż ruch przez `dt`, wtedy jest tak samo szybki na każdym urządzeniu.
@@ -23,42 +25,60 @@ end
 
 W opisach `= 1` znaczy: tę wartość można pominąć, a wtedy silnik przyjmie `1`.
 
-**Spis:** [przykłady](#przykłady) · [aktor](#aktor) · [gracz](#gracz) · [World](#world) · [Input](#input) · [Engine](#engine) · [zapis gry](#zapis-gry) · [Net](#net)
+**Spis:** [przykłady](#przykłady) · [zdarzenia](#zdarzenia) · [aktor](#aktor) · [gracz](#gracz) · [World](#world) · [Input](#input) · [Engine](#engine) · [zapis gry](#zapis-gry) · [Net](#net)
 
 ## Przykłady
 
 **Drzwi**, które otwiera klawisz `E` (na tablecie przycisk **E**). Drzwi potrzebują **RigidBodyComponent** w trybie **Kinematic**, żeby gracz mógł na nie patrzeć:
 
 ```lua
-local otwarte, kat, trzymany = false, 0, false
+local otwarte = false
 
-function Tick(self, dt)
-    local gracz = World.local_player()
-    local cel = gracz and gracz:use_target()
-    local patrzy = cel ~= nil and cel:get_name() == self:get_name()
-    if patrzy then gracz:hud("[E] Drzwi") end
-
-    local wcisniety = Input.is_key_down("E")
-    if patrzy and wcisniety and not trzymany then
-        otwarte = not otwarte
-        self:play_sound()
-    end
-    trzymany = wcisniety
-
-    local dokad = otwarte and 90 or 0
-    kat = kat + (dokad - kat) * math.min(1, dt * 6)
-    self:set_rotation_deg(0, kat, 0)
+function OnUse(self, gracz)
+    otwarte = not otwarte
+    self:turn_to(0, otwarte and 90 or 0, 0, 0.6)
+    self:play_sound()
 end
 ```
 
-**Strefa**, która wyrzuca gracza w górę. Aktor ma **RigidBodyComponent** z zaznaczonym **Trigger**:
+**Trampolina.** Aktor ma **RigidBodyComponent** z zaznaczonym **Trigger**:
 
 ```lua
-function Tick(self, dt)
-    for _, ktos in ipairs(World.overlaps(self:get_name())) do
-        local x, y, z = ktos:get_position()
-        ktos:set_position(x, y + 5, z)
-    end
+function OnEnter(self, kto)
+    local x, y, z = kto:get_position()
+    kto:move_to(x, y + 5, z, 0.5, "out")
+end
+```
+
+**Platforma**, która jeździ tam i z powrotem:
+
+```lua
+local x, y, z
+
+local function jedz(self, w_prawo)
+    self:move_to(x + (w_prawo and 6 or 0), y, z, 3, "smooth", function()
+        jedz(self, not w_prawo)
+    end)
+end
+
+function BeginPlay(self)
+    x, y, z = self:get_position()
+    jedz(self, true)
+end
+```
+
+**Bomba**: po 3 sekundach rozrzuca wszystko w pobliżu i trzęsie obrazem:
+
+```lua
+function BeginPlay(self)
+    Engine.after(3, function()
+        local x, y, z = self:get_position()
+        World.explode(x, y, z, 8, 14)
+        for _, gracz in ipairs(World.players()) do
+            if self:distance_to(gracz) < 15 then gracz:shake(1.5, 0.6) end
+        end
+        self:destroy()
+    end)
 end
 ```
 
@@ -103,6 +123,46 @@ function Tick(self, dt)
 end
 ```
 
+## Zdarzenia
+
+Silnik woła te funkcje, gdy coś się stanie. Wystarczy napisać je w skrypcie aktora.
+
+| Funkcja | Kiedy |
+|---|---|
+| `BeginPlay(self)` | raz, na początku |
+| `Tick(self, dt)` | przy każdym kroku gry |
+| `EndPlay(self)` | na końcu gry albo gdy aktor znika |
+| `OnEnter(self, kto)` | `kto` wszedł w tę strefę **Trigger**. Gdy skrypt ma ten, kto wchodzi, dostaje strefę |
+| `OnExit(self, kto)` | `kto` z niej wyszedł albo zniknął |
+| `OnUse(self, gracz)` | gracz nacisnął `E`, patrząc na aktora z odległości do 3 m. W widoku zza pleców wystarczy stać do 3 m od niego |
+| `OnMessage(self, nazwa, wartość, od_kogo)` | przyszła wiadomość z `aktor:send` lub `World.send` |
+
+Strefa i rzecz, na którą się patrzy, potrzebują **RigidBodyComponent**. Tylko w widoku zza pleców `OnUse` działa bez niego.
+
+`OnUse` działa też dla graczy z innych komputerów.
+
+**Wiadomości.** Przycisk otwiera bramę, choć nic nie wie o jej skrypcie:
+
+```lua
+function OnUse(self, gracz)
+    local brama = World.find_actor("Brama")
+    if brama then brama:send("otworz", 2.5) end
+end
+```
+
+W skrypcie bramy:
+
+```lua
+function OnMessage(self, nazwa, wartosc, od_kogo)
+    if nazwa == "otworz" then
+        local x, y, z = self:get_position()
+        self:move_to(x, y + wartosc, z, 1.5)
+    end
+end
+```
+
+Wartością może być liczba, tekst, tabela lub `nil`. Wiadomość widzą tylko skrypty na tym samym urządzeniu.
+
 ## Aktor
 
 Te funkcje ma `self` i każdy aktor z `World`.
@@ -119,7 +179,39 @@ Te funkcje ma `self` i każdy aktor z `World`.
 | `self:set_rotation_deg(pochylenie, obrót, przechył)` | ustawia. Drugi kąt kręci wokół osi pionowej |
 | `self:rotate_euler_deg(dp, do, dr)` | obraca o tyle |
 | `self:get_scale()`, `self:set_scale(x, y, z)` | skala |
+| `self:look_at(x, y, z)` | obraca przodem (kierunek −Z) do miejsca |
+| `self:distance_to(aktor)` | ile metrów do innego aktora |
+| `self:exists()` | `false`, gdy aktor już zniknął |
 | `self:destroy()` | usuwa aktora |
+
+### Płynny ruch
+
+Silnik sam prowadzi aktora, więc nie trzeba liczyć w `Tick`.
+
+| Funkcja | Co robi |
+|---|---|
+| `self:move_to(x, y, z, sekundy = 1, jak = "smooth", potem = nil)` | jedzie w to miejsce |
+| `self:turn_to(pochylenie, obrót, przechył, sekundy = 1, jak = "smooth", potem = nil)` | obraca się, krótszą drogą |
+| `self:scale_to(x, y, z, sekundy = 1, jak = "smooth", potem = nil)` | rośnie lub maleje |
+| `self:is_moving()` | czy coś z tego trwa |
+| `self:stop_moving()` | zatrzymuje w miejscu |
+
+`jak` to `"linear"` równo, `"smooth"` łagodnie z obu stron, `"in"` rozpędza się, `"out"` hamuje, `"back"` lekko przejeżdża cel, `"bounce"` odbija się na końcu, `"elastic"` drga jak sprężyna. `potem` to funkcja, którą silnik zawoła na końcu.
+
+### Znaczniki
+
+Słowa, po których skrypty znajdują aktorów, np. `wróg` albo `moneta`. W edytorze wpisuje się je w polu **Tags**.
+
+| Funkcja | Co robi |
+|---|---|
+| `self:has_tag("moneta")` | czy ma znacznik |
+| `self:add_tag("moneta")`, `self:remove_tag("moneta")` | dodaje i usuwa |
+
+### Wiadomości
+
+| Funkcja | Co robi |
+|---|---|
+| `aktor:send(nazwa, wartość = nil)` | woła `OnMessage` w jego skryptach |
 
 ### Wygląd
 
@@ -140,7 +232,7 @@ Te funkcje ma `self` i każdy aktor z `World`.
 
 ### Fizyka
 
-Działają na aktorach z **RigidBodyComponent**.
+Działają na aktorach z **RigidBodyComponent**. Spadające przedmioty (**Dynamic**) można też przenosić przez `set_position`.
 
 | Funkcja | Co robi |
 |---|---|
@@ -187,6 +279,7 @@ Aktor gracza ma wszystko powyżej i jeszcze to:
 | `gracz:look(obrót, pochylenie, przechył = 0)` | kieruje wzrok |
 | `gracz:get_look()` | `obrót, pochylenie` |
 | `gracz:get_feet_gap()` | o ile niżej trzeba narysować postać, żeby stopy dotykały ziemi |
+| `gracz:shake(siła = 0.5, sekundy = 0.4)` | trzęsie jego obrazem. Siła jest w stopniach, a widać to na jego urządzeniu |
 | `gracz:set_cursor_free(true)` | uwalnia kursor, żeby można było klikać |
 
 **Kamera:**
@@ -207,6 +300,8 @@ Aktor gracza ma wszystko powyżej i jeszcze to:
 | Funkcja | Co zwraca |
 |---|---|
 | `World.find_actor(nazwa)` | aktora albo `nil` |
+| `World.find_by_tag(znacznik)` | listę aktorów ze znacznikiem |
+| `World.find_near(x, y, z, promień, znacznik = wszystkie)` | listę aktorów w pobliżu, od najbliższego |
 | `World.players()` | listę wszystkich graczy |
 | `World.local_player()` | gracza z tego urządzenia albo `nil` |
 | `World.overlaps(nazwa)` | listę aktorów w strefie **Trigger** o tej nazwie |
@@ -233,6 +328,7 @@ Każda z tych funkcji zwraca nowego aktora.
 
 | Funkcja | Co tworzy |
 |---|---|
+| `World.spawn("Content/Skrzynia.adactor.json", x, y, z, nazwa = z pliku)` | kopię zapisanego aktora, z fizyką, skryptami i resztą |
 | `World.spawn_cube(nazwa, x, y, z)` | sześcian bez fizyki |
 | `World.spawn_sphere(nazwa, x, y, z)` | kulę bez fizyki |
 | `World.spawn_mesh{ ... }` | model bez fizyki: `name`, `mesh`, `x y z`, `label` (imię nad nim), `label_height`, `animated`, `snow` (śnieg na nim), `over_water` |
@@ -319,6 +415,13 @@ Potrzebny jest aktor z **PaintLayerComponent**.
 
 `World.set_view(gracz)` pokazuje świat oczami innego gracza, a `World.set_view()` przestaje.
 
+### Działanie na wszystko naraz
+
+| Funkcja | Co robi |
+|---|---|
+| `World.explode(x, y, z, promień, siła = 10)` | rozrzuca przedmioty **Dynamic** i zwraca ich listę. Siła to prędkość w środku, w metrach na sekundę |
+| `World.send(nazwa, wartość = nil)` | wysyła wiadomość do wszystkich skryptów |
+
 ## Input
 
 | Funkcja | Co zwraca |
@@ -339,6 +442,10 @@ Pozostałe klawisze widzi [`menu.lua`](ekrany.md), które może przekazać je sk
 | `Engine.show(nazwa, wartość)` | podaje wartość do `menu.lua`, jako `Game.shown[nazwa]` |
 | `Engine.pop_events()` | odbiera to, co `menu.lua` wysłało przez `Game.send`: lista `{ name, value }` |
 | `Engine.time()` | sekundy od początku gry |
+| `Engine.after(sekundy, funkcja)` | woła funkcję raz, za tyle sekund. Zwraca numer |
+| `Engine.every(sekundy, funkcja)` | woła ją co tyle sekund. Zwraca numer |
+| `Engine.cancel(numer)` | odwołuje jedno i drugie |
+| `Engine.set_speed(0.3)` | zwolnione tempo. `1` to zwykłe, `0` zatrzymuje grę, najwięcej 4. Tylko na tym urządzeniu |
 | `Engine.fps()`, `Engine.frame_ms()` | klatki na sekundę i czas klatki |
 | `Engine.load_level("Scenes/Sklep.adworld.json")` | przenosi wszystkich na inną scenę |
 | `Engine.restart_level()` | zaczyna scenę od nowa |

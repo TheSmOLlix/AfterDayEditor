@@ -69,33 +69,59 @@ pub fn join_parts(
     joined
 }
 
+/// What can throw a shadow of the sun into the picture. Most of what a shadow map covers stands
+/// behind the camera or beside it, and its shadows fall where nobody looks.
+#[derive(Clone, Copy)]
+pub struct Casters {
+    /// What the shadow map covers.
+    pub map: [Vec4; 6],
+    /// The part of the picture that is lit by this map.
+    pub seen: [Vec4; 6],
+    /// Where the end of the longest shadow is, from what throws it.
+    pub fall: Vec3,
+}
+
+impl Casters {
+    /// Everything the map covers.
+    pub fn all(map: [Vec4; 6]) -> Self {
+        Self { map, seen: [Vec3::ZERO.extend(1.0); 6], fall: Vec3::ZERO }
+    }
+
+    pub fn sees(&self, center: Vec3, radius: f32) -> bool {
+        // The ball and everything behind it, as seen from the sun, is a rod with round ends. It
+        // is out of the picture if both its ends are on the far side of the same plane.
+        sphere_visible(&self.map, center, radius)
+            && self.seen.iter().all(|p| {
+                let normal = p.truncate();
+                normal.dot(center) + p.w + normal.dot(self.fall).max(0.0) >= -radius
+            })
+    }
+}
+
 pub enum View {
     /// What is smaller than a ball of radius `least` leaves no shadow in the map.
-    Shadow { planes: [Vec4; 6], least: f32 },
+    Shadow { casters: Casters, least: f32 },
     /// Of what is `far` away, a ball of radius `far * least` is not even a pixel.
     Camera { planes: [Vec4; 6], from: Vec3, least: f32 },
-    /// Everything that casts shadows, wherever it is.
-    Around,
     /// Nothing: its picture is kept from the frame before.
     Kept,
 }
 
 impl View {
     pub fn shadow(view_proj: Mat4) -> Self {
-        Self::Shadow { planes: frustum_planes(view_proj), least: 0.0 }
+        Self::Shadow { casters: Casters::all(frustum_planes(view_proj)), least: 0.0 }
     }
 
     fn sees(&self, item: &Item) -> bool {
         match self {
-            Self::Shadow { planes, least } => {
-                item.cast_shadow && item.radius >= *least && sphere_visible(planes, item.center, item.radius)
+            Self::Shadow { casters, least } => {
+                item.cast_shadow && item.radius >= *least && casters.sees(item.center, item.radius)
             }
             Self::Camera { planes, from, least } => {
                 !item.hidden_from_camera
                     && item.radius >= least * from.distance(item.center)
                     && sphere_visible(planes, item.center, item.radius)
             }
-            Self::Around => item.cast_shadow,
             Self::Kept => false,
         }
     }
@@ -162,11 +188,22 @@ mod tests {
         let mut ids = Vec::new();
         let camera = View::Camera { planes: planes(), from: Vec3::new(9.0, 0.0, 0.0), least: 0.0 };
         assert_eq!(camera.draws(&items, &batches, &mut ids), [Draw { batch: 0, ids: 0..2, near: 3.0, more: 0 }]);
-        let shadow = View::Shadow { planes: planes(), least: 0.0 }.draws(&items, &batches, &mut ids);
+        let shadow = View::Shadow { casters: Casters::all(planes()), least: 0.0 }.draws(&items, &batches, &mut ids);
         assert_eq!(shadow.iter().map(|d| (d.batch, d.ids.clone())).collect::<Vec<_>>(), [(0, 2..3), (1, 3..4)]);
         assert!(View::Kept.draws(&items, &batches, &mut ids).is_empty());
-        assert_eq!(View::Around.draws(&items, &batches, &mut ids).len(), 3);
-        assert_eq!(ids, [0, 2, 0, 3, 0, 1, 3, 4]);
+        assert_eq!(ids, [0, 2, 0, 3]);
+    }
+
+    #[test]
+    fn only_shadows_that_fall_into_the_picture_count() {
+        let far = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z].map(|n| n.extend(100.0));
+        // The sun is in the west: shadows are 30 long and point to +X.
+        let casters = Casters { map: far, seen: planes(), fall: Vec3::new(30.0, 0.0, 0.0) };
+        let sees = |x: f32, z: f32| casters.sees(Vec3::new(x, 0.0, z), 1.0);
+        assert!(sees(0.0, 0.0) && sees(-38.0, 0.0) && sees(10.5, 0.0) && sees(-20.0, 10.5));
+        assert!(!sees(-45.0, 0.0) && !sees(12.0, 0.0) && !sees(-20.0, 12.0));
+        assert!(!casters.sees(Vec3::new(-120.0, 0.0, 0.0), 1.0));
+        assert!(Casters::all(far).sees(Vec3::new(12.0, 0.0, 0.0), 1.0));
     }
 
     #[test]
@@ -190,7 +227,7 @@ mod tests {
         assert_eq!(count(View::Camera { planes: planes(), from, least: 0.1 }), 2);
         // Only the near one is big enough.
         assert_eq!(count(View::Camera { planes: planes(), from, least: 0.2 }), 1);
-        assert_eq!(count(View::Shadow { planes: planes(), least: 0.9 }), 2);
-        assert_eq!(count(View::Shadow { planes: planes(), least: 1.1 }), 0);
+        assert_eq!(count(View::Shadow { casters: Casters::all(planes()), least: 0.9 }), 2);
+        assert_eq!(count(View::Shadow { casters: Casters::all(planes()), least: 1.1 }), 0);
     }
 }

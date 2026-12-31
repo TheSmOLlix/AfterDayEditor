@@ -34,6 +34,7 @@ impl PhysicsRuntime {
                 continue;
             };
 
+            player.shake.left = (player.shake.left - dt).max(0.0);
             player.keys = PLAYER_KEYS
                 .iter()
                 .enumerate()

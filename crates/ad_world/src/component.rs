@@ -1147,6 +1147,37 @@ pub struct PlayerComponent {
     /// That view moves with the player: its places count from where the player is.
     #[serde(skip)]
     pub camera_view_follows: bool,
+    #[serde(skip)]
+    pub shake: Shake,
+}
+
+/// The view trembles for a while, less and less.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Shake {
+    /// Degrees at the start.
+    pub strength: f32,
+    /// Seconds until it is over.
+    pub left: f32,
+    /// Seconds it takes altogether.
+    pub time: f32,
+}
+
+impl Shake {
+    /// How the view is turned now.
+    pub fn turn(&self) -> ad_core::Quat {
+        if self.left <= 0.0 || self.strength <= 0.0 {
+            return ad_core::Quat::IDENTITY;
+        }
+        // Waves that never meet again look like chance.
+        let wave = |a: f32, b: f32| ((self.left * a).sin() + (self.left * b).sin()) * 0.5;
+        let now = self.strength.to_radians() * (self.left / self.time.max(1e-3)).min(1.0);
+        ad_core::Quat::from_euler(
+            ad_core::EulerRot::YXZ,
+            wave(61.0, 97.0) * now,
+            wave(73.0, 113.0) * now,
+            wave(53.0, 89.0) * now * 0.6,
+        )
+    }
 }
 
 fn default_jump() -> f32 {
@@ -1269,6 +1300,7 @@ impl Default for PlayerComponent {
             move_relative_to_camera: true,
             camera_view: None,
             camera_view_follows: false,
+            shake: Default::default(),
         }
     }
 }

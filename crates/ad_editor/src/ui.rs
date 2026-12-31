@@ -18,6 +18,7 @@ use crate::gestures::Hand;
 use crate::gizmo::{self, project_to_viewport, viewport_ray, GizmoDrag, GizmoMode};
 use crate::icons::IconTextures;
 use crate::projects::{self, Template};
+use crate::script_help;
 use crate::script_window::ScriptWindow;
 use crate::settings::Settings;
 use crate::tablet::{self, Tablet};
@@ -179,6 +180,8 @@ pub enum UiCommand {
     CreateSceneAsset(PathBuf),
     CreateMaterialAsset(PathBuf),
     CreateActorAsset(PathBuf),
+    /// Saves an actor of the scene as a template for `World.spawn`.
+    SaveAsActorAsset(ad_world::ActorId),
     CreateTerrainAsset(PathBuf),
     CreateScript(PathBuf),
     ImportAssets {
@@ -738,6 +741,12 @@ pub fn draw_outliner(ui: &mut egui::Ui, world: &mut World, ui_state: &mut Editor
                         if ui_state.alone.is_none() && ui.button("Duplicate").clicked() {
                             *cmd = UiCommand::Duplicate(actor.id);
                         }
+                        if ui_state.alone.is_none() && !actor.is_player() {
+                            let button = ui.button("Save as template");
+                            if button.on_hover_text("Scripts make copies of it with World.spawn").clicked() {
+                                *cmd = UiCommand::SaveAsActorAsset(actor.id);
+                            }
+                        }
                         if ui.button("Find").clicked() {
                             *cmd = UiCommand::Focus;
                         }
@@ -1170,10 +1179,6 @@ pub fn draw_content_browser(ui: &mut egui::Ui, ui_state: &mut EditorUiState, hei
     let filter = line(&mut ui_state.content_browser_filter).hint_text("Search assets...");
     ui.add(filter.desired_width(f32::INFINITY));
 
-    if let Some(path) = ui_state.selected_asset.clone() {
-        ui.horizontal_wrapped(|ui| draw_asset_buttons(ui, ui_state, &path, cmd));
-    }
-
     let filter = ui_state.content_browser_filter.to_ascii_lowercase();
     let list_height = (height - (ui.cursor().top() - top)).max(48.0);
     let list = egui::ScrollArea::vertical().id_salt("assets").max_height(list_height).auto_shrink([false, true]);
@@ -1210,6 +1215,11 @@ pub fn draw_content_browser(ui: &mut egui::Ui, ui_state: &mut EditorUiState, hei
             }
             if response.double_clicked() {
                 open_asset(ui_state, &path, cmd);
+            }
+            // Under it, as in the list of the scene: above, they would push the list away from
+            // under the finger, and the second tap would hit "Delete".
+            if chosen {
+                ui.indent("asset_buttons", |ui| ui.horizontal_wrapped(|ui| draw_asset_buttons(ui, ui_state, &path, cmd)));
             }
         }
     });
@@ -1315,7 +1325,7 @@ impl EditorUiState {
     }
 }
 
-fn safe_asset_name(name: &str) -> String {
+pub fn safe_asset_name(name: &str) -> String {
     let safe: String = name
         .trim()
         .chars()
@@ -1576,6 +1586,24 @@ fn draw_material_graph_window(
     }
 }
 
+/// Words by which scripts find actors, written with commas between them.
+fn draw_tags(ui: &mut egui::Ui, actor: ActorId, tags: &mut Vec<String>) {
+    let id = egui::Id::unique(("tags", actor.0));
+    let field = id.with("field");
+    // While it is written, the text may end with a comma.
+    let mut text = match ui.data(|data| data.get_temp::<String>(id)) {
+        Some(text) if ui.memory(|memory| memory.has_focus(field)) => text,
+        _ => tags.join(", "),
+    };
+    let row = ui
+        .add(line(&mut text).id(field).hint_text("enemy, coin"))
+        .on_hover_text("Scripts find actors by these words: World.find_by_tag");
+    if row.changed() {
+        *tags = text.split(',').map(str::trim).filter(|tag| !tag.is_empty()).map(String::from).collect();
+    }
+    ui.data_mut(|data| data.insert_temp(id, text));
+}
+
 fn draw_actor_details(ui: &mut egui::Ui, world: &mut World, ui_state: &mut EditorUiState) {
     let Some(actor_id) = ui_state.selected_actor else {
         ui.label("Select an Actor in the World Outliner.");
@@ -1601,6 +1629,10 @@ fn draw_actor_details(ui: &mut egui::Ui, world: &mut World, ui_state: &mut Edito
     ui.horizontal(|ui| {
         ui.label("Class:");
         ui.add(line(&mut actor.class_name));
+    });
+    ui.horizontal(|ui| {
+        ui.label("Tags:");
+        draw_tags(ui, actor_id, &mut actor.tags);
     });
     ui.separator();
 
@@ -2282,107 +2314,6 @@ fn draw_terrain_inspector(
     }
 }
 
-#[derive(Clone, Copy)]
-struct LuaSelfMethod {
-    name: &'static str,
-    signature: &'static str,
-    description: &'static str,
-    takes_arguments: bool,
-}
-
-const LUA_SELF_METHODS: &[LuaSelfMethod] = &[
-    LuaSelfMethod {
-        name: "get_name",
-        signature: "get_name() -> string",
-        description: "Returns this actor's name.",
-        takes_arguments: false,
-    },
-    LuaSelfMethod {
-        name: "get_position",
-        signature: "get_position() -> x, y, z",
-        description: "Returns the actor's world position.",
-        takes_arguments: false,
-    },
-    LuaSelfMethod {
-        name: "set_position",
-        signature: "set_position(x, y, z)",
-        description: "Sets the actor's world position.",
-        takes_arguments: true,
-    },
-    LuaSelfMethod {
-        name: "translate",
-        signature: "translate(dx, dy, dz)",
-        description: "Moves the actor by a world-space offset.",
-        takes_arguments: true,
-    },
-    LuaSelfMethod {
-        name: "get_rotation_deg",
-        signature: "get_rotation_deg() -> pitch, yaw, roll",
-        description: "Returns the actor's Euler rotation in degrees.",
-        takes_arguments: false,
-    },
-    LuaSelfMethod {
-        name: "set_rotation_deg",
-        signature: "set_rotation_deg(pitch, yaw, roll)",
-        description: "Sets the actor's Euler rotation in degrees.",
-        takes_arguments: true,
-    },
-    LuaSelfMethod {
-        name: "rotate_euler_deg",
-        signature: "rotate_euler_deg(dp, dy, dr)",
-        description: "Adds an Euler rotation in degrees.",
-        takes_arguments: true,
-    },
-    LuaSelfMethod {
-        name: "get_scale",
-        signature: "get_scale() -> x, y, z",
-        description: "Returns the actor's scale.",
-        takes_arguments: false,
-    },
-    LuaSelfMethod {
-        name: "set_scale",
-        signature: "set_scale(x, y, z)",
-        description: "Sets the actor's scale.",
-        takes_arguments: true,
-    },
-    LuaSelfMethod {
-        name: "set_material_color",
-        signature: "set_material_color(r, g, b, a)",
-        description: "Sets the primary mesh base color (0.0–1.0).",
-        takes_arguments: true,
-    },
-    LuaSelfMethod {
-        name: "set_emissive",
-        signature: "set_emissive(r, g, b, strength)",
-        description: "Sets the primary mesh emissive color and strength.",
-        takes_arguments: true,
-    },
-    LuaSelfMethod {
-        name: "set_light",
-        signature: "set_light(r, g, b, intensity)",
-        description: "Sets a point or directional light's color and intensity.",
-        takes_arguments: true,
-    },
-    LuaSelfMethod {
-        name: "play_sound",
-        signature: "play_sound()",
-        description: "Triggers playback on this actor's AudioSource component.",
-        takes_arguments: false,
-    },
-    LuaSelfMethod {
-        name: "stop_sound",
-        signature: "stop_sound()",
-        description: "Stops active playback on this actor's AudioSource component.",
-        takes_arguments: false,
-    },
-    LuaSelfMethod {
-        name: "destroy",
-        signature: "destroy()",
-        description: "Marks this actor for destruction.",
-        takes_arguments: false,
-    },
-];
-
 /// `rows` is how high it is at least.
 pub fn draw_lua_editor(ui: &mut egui::Ui, source: &mut String, rows: usize) {
     let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
@@ -2397,129 +2328,61 @@ pub fn draw_lua_editor(ui: &mut egui::Ui, source: &mut String, rows: usize) {
         .layouter(&mut layouter)
         .show(ui);
 
-    let completion = output
-        .cursor_range
-        .filter(|range| range.is_empty() && output.response.has_focus())
-        .and_then(|range| lua_self_completion(source, range.primary.index.0));
-    let Some((replacement_range, prefix)) = completion else {
+    // A tap on a hint takes the focus from the text before the tap is over, so what was shown last
+    // stays as long as the finger is on it.
+    let popup = output.response.id.with("hints");
+    let shown: Option<(usize, egui::Rect)> = ui.data(|data| data.get_temp(popup));
+    let cursor = if output.response.has_focus() {
+        output.cursor_range.filter(|range| range.is_empty()).map(|range| range.primary.index.0)
+    } else {
+        let finger = ui.input(|input| input.pointer.latest_pos());
+        shown.filter(|(_, rect)| finger.is_some_and(|at| rect.contains(at))).map(|(cursor, _)| cursor)
+    };
+    let hints = cursor.and_then(|cursor| Some((cursor, script_help::suggest(source, cursor)?)));
+    let Some((cursor, (place, hints))) = hints else {
+        ui.data_mut(|data| data.remove::<(usize, egui::Rect)>(popup));
         return;
     };
-    let suggestions: Vec<_> = LUA_SELF_METHODS
-        .iter()
-        .filter(|method| method.name.starts_with(&prefix))
-        .take(8)
-        .copied()
-        .collect();
-    if suggestions.is_empty() {
-        return;
-    }
-
+    // By the line that is being written, above it where there is no room below.
+    let line = output.galley.pos_from_cursor(egui::text::CCursor::new(cursor)).translate(output.galley_pos.to_vec2());
+    let screen = ui.ctx().content_rect();
+    let below = screen.bottom() - line.bottom();
+    let above = line.top() - screen.top();
+    let (at, pivot) = if below >= 200.0 || below >= above {
+        (line.left_bottom() + egui::vec2(0.0, 4.0), egui::Align2::LEFT_TOP)
+    } else {
+        (line.left_top() - egui::vec2(0.0, 4.0), egui::Align2::LEFT_BOTTOM)
+    };
     let mut chosen = None;
-    egui::Frame::popup(ui.style()).show(ui, |ui| {
-        ui.small("Actor methods — click to insert");
-        egui::ScrollArea::vertical()
-            .max_height(150.0)
-            .show(ui, |ui| {
-                for method in suggestions {
-                    if ui
-                        .selectable_label(false, method.signature)
-                        .on_hover_text(method.description)
-                        .clicked()
-                    {
-                        chosen = Some(method);
+    let area = egui::Area::new(popup).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot).constrain(true);
+    let area = area.show(ui.ctx(), |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_width(520.0_f32.min(screen.width() - 32.0));
+            let height = (below.max(above) - 32.0).clamp(60.0, 180.0);
+            egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                for hint in hints {
+                    let text = egui::RichText::new(hint.signature).monospace();
+                    let row = ui.selectable_label(false, text).on_hover_text(&hint.description);
+                    ui.add(egui::Label::new(egui::RichText::new(&hint.description).small().weak()).truncate());
+                    if row.clicked() {
+                        chosen = Some(hint);
                     }
                 }
             });
+        });
     });
-
-    let Some(method) = chosen else {
+    ui.data_mut(|data| data.insert_temp(popup, (cursor, area.response.rect)));
+    let Some(hint) = chosen else {
         return;
     };
-    let insert = format!("{}()", method.name);
-    let prefix_start_char = source[..replacement_range.start].chars().count();
-    source.replace_range(replacement_range, &insert);
-    let cursor_char = prefix_start_char
-        + method.name.chars().count()
-        + if method.takes_arguments { 1 } else { 2 };
+    let cursor = script_help::insert(source, place, hint);
     let mut state = egui::TextEdit::load_state(ui.ctx(), output.response.id).unwrap_or_default();
     state
         .cursor
-        .set_char_range(Some(egui::text::CCursorRange::one(
-            egui::text::CCursor::new(cursor_char),
-        )));
+        .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(cursor))));
     state.store(ui.ctx(), output.response.id);
-}
-
-fn lua_self_completion(
-    source: &str,
-    cursor_char: usize,
-) -> Option<(std::ops::Range<usize>, String)> {
-    let cursor_byte = source
-        .char_indices()
-        .nth(cursor_char)
-        .map(|(byte, _)| byte)
-        .unwrap_or(source.len());
-    if lua_cursor_is_in_literal(source, cursor_byte) {
-        return None;
-    }
-    let line_start = source[..cursor_byte]
-        .rfind('\n')
-        .map_or(0, |index| index + 1);
-    let before_cursor = &source[line_start..cursor_byte];
-    let marker_start = before_cursor.rfind("self:")?;
-    if before_cursor[..marker_start]
-        .chars()
-        .next_back()
-        .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
-    {
-        return None;
-    }
-    let prefix = &before_cursor[marker_start + "self:".len()..];
-    if !prefix
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || character == '_')
-    {
-        return None;
-    }
-    let byte_start = line_start + marker_start + "self:".len();
-    Some((byte_start..cursor_byte, prefix.to_string()))
-}
-
-fn lua_cursor_is_in_literal(source: &str, end: usize) -> bool {
-    let bytes = source.as_bytes();
-    let mut index = 0;
-    let mut quote = None;
-    let mut comment = false;
-    while index < end {
-        let byte = bytes[index];
-        if comment {
-            if byte == b'\n' {
-                comment = false;
-            }
-            index += 1;
-        } else if let Some(delimiter) = quote {
-            if byte == b'\\' {
-                index += 1;
-                if index < end {
-                    index += source[index..].chars().next().map_or(0, char::len_utf8);
-                }
-            } else {
-                if byte == delimiter {
-                    quote = None;
-                }
-                index += 1;
-            }
-        } else if byte == b'-' && bytes.get(index + 1) == Some(&b'-') {
-            comment = true;
-            index += 2;
-        } else if byte == b'\'' || byte == b'"' {
-            quote = Some(byte);
-            index += 1;
-        } else {
-            index += source[index..].chars().next().map_or(1, char::len_utf8);
-        }
-    }
-    comment || quote.is_some()
+    // The next letters go on where the hint ended.
+    output.response.request_focus();
 }
 
 fn lua_syntax_layout(source: &str, style: &egui::Style) -> egui::text::LayoutJob {

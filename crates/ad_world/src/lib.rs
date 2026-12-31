@@ -8,6 +8,7 @@ pub mod made_mesh;
 pub mod ocean;
 pub mod paint;
 pub mod particles;
+mod places;
 pub mod prefab;
 pub mod shared;
 pub mod strands;

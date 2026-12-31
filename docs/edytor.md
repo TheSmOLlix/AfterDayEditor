@@ -30,7 +30,7 @@ Na tablecie jest zawsze. Na komputerze włącza go pierwsze dotknięcie ekranu, 
 
 | Panel | Co w nim jest |
 |---|---|
-| **Scene** | lista obiektów. Wybrany ma przyciski **Duplicate**, **Find**, **Edit alone**, **Delete** |
+| **Scene** | lista obiektów. Wybrany ma przyciski **Duplicate**, **Find**, **Edit alone**, **Delete** i **Save as template** (zapisuje go w `Content`, żeby skrypty mogły robić kopie przez [`World.spawn`](skrypty.md#tworzenie-obiektów)) |
 | **Files** | pliki projektu |
 | **Log** | błędy i to, co wypisują skrypty |
 | **Details** | ustawienia wybranego obiektu ([opis](komponenty.md)) |
@@ -87,7 +87,7 @@ W panelu **Files** pierwsze dotknięcie wybiera plik i pokazuje jego przyciski, 
 
 Najwygodniejszy jest **`.glb`**, bo wszystko jest w jednym pliku. Pliki `.obj` i `.fbx` pojawiają się na liście, ale silnik ich **nie wyświetla**: zapisz je najpierw jako `.glb`, na przykład w Blenderze.
 
-Skrypty i inne pliki tekstowe (`.lua`, `.json`, `.txt`, `.md`, `.csv`, `.toml`, `.ini`, `.wgsl`) otwierają się we wbudowanym edytorze tekstu.
+Skrypty i inne pliki tekstowe (`.lua`, `.json`, `.txt`, `.md`, `.csv`, `.toml`, `.ini`, `.wgsl`) otwierają się we wbudowanym edytorze tekstu. W skryptach po wpisaniu np. `World.` albo `self:` pokazuje on przy kursorze pasujące funkcje. Dotknij jednej, żeby ją wstawić.
 
 ## Teren
 

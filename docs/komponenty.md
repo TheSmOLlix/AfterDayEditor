@@ -75,7 +75,7 @@ Animacje z modelu `.glb`. **Clip Index** to numer animacji, liczony od 0. **Add 
 | **Half Extents** | **połowa** rozmiaru, mnożona przez skalę aktora |
 | **Mass**, **Friction**, **Restitution** | masa, tarcie, sprężystość |
 | **Lock Rotation** | nie przewraca się |
-| **Trigger** | wszystko przez to przechodzi, a skrypt wie, że ktoś jest w środku |
+| **Trigger** | wszystko przez to przechodzi, a skrypt dowiaduje się z [`OnEnter` i `OnExit`](skrypty.md#zdarzenia), kto wszedł i wyszedł. Zauważa graczy i rzeczy **Dynamic** oraz **Kinematic** |
 
 Model `.glb` bez tego komponentu jest nieruchomą przeszkodą o swoim dokładnym kształcie. Prosta bryła bez niego nie zatrzymuje niczego.
 

@@ -258,7 +258,11 @@ fn draw_bar(
     cmd: &mut UiCommand,
 ) {
     ui.horizontal_centered(|ui| {
-        crate::ui::lasting_menu(ui, "☰", false, |ui| draw_menu(ui, ui_state, cmd));
+        #[cfg(not(target_arch = "wasm32"))]
+        let news = ui_state.github.waiting() > 0;
+        #[cfg(target_arch = "wasm32")]
+        let news = false;
+        crate::ui::lasting_menu(ui, if news { "☰ •" } else { "☰" }, false, |ui| draw_menu(ui, ui_state, cmd));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui_state.alone.is_some() {
                 if ui.button("✔ Done").on_hover_text("Back to the scene").clicked() {
@@ -330,6 +334,7 @@ fn draw_menu(ui: &mut egui::Ui, ui_state: &mut EditorUiState, cmd: &mut UiComman
     };
     if ui_state.alone.is_none() {
         item(ui, "Projects", UiCommand::ShowProjectManager);
+        crate::ui::github_button(ui, ui_state);
         let scene = std::path::PathBuf::from(&ui_state.world_file_path);
         item(ui, "Load the saved scene again", UiCommand::LoadWorld(scene));
         if ui_state.project_has_menu {

@@ -30,6 +30,10 @@ impl ScriptWindow {
         Self { path, saved: text.clone(), text, problem, asks: false }
     }
 
+    pub fn is_changed(&self) -> bool {
+        self.text != self.saved
+    }
+
     fn save(&mut self, log: &mut EngineLog) {
         match fs::write(&self.path, &self.text) {
             Ok(()) => {
@@ -43,7 +47,7 @@ impl ScriptWindow {
 
     /// False as soon as it is closed.
     pub fn draw(&mut self, ctx: &egui::Context, room: egui::Rect, log: &mut EngineLog) -> bool {
-        let changed = self.text != self.saved;
+        let changed = self.is_changed();
         let name = self.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let room = room.shrink(10.0);
         let mut close = false;

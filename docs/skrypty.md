@@ -270,11 +270,13 @@ Pola `World.spawn_particles`:
 |---|---|
 | `name`, `x y z` | nazwa i miejsce |
 | `rate`, `lifetime`, `max` | ile na sekundę, ile sekund żyją, ile najwyżej naraz |
-| `dx dy dz`, `cone` | kierunek i rozrzut w stopniach |
+| `dx dy dz`, `cone` | kierunek i rozrzut w stopniach. `cone = 180`: równo na wszystkie strony, jak wybuch |
 | `speed`, `speed_min` | największa i najmniejsza prędkość |
 | `size`, `size_min` | największy i najmniejszy rozmiar |
 | `ax ay az` | połowa pudełka, w którym powstają |
 | `px py pz` | siła, która je ciągnie, np. `py = -9.8` |
+| `drag` | jak mocno hamuje je powietrze, np. `2` |
+| `streak` | smuga: kwadrat jest tak długi jak droga z tylu sekund, np. `0.06` |
 | `r g b a`, `r2 g2 b2 a2` | kolor na początku i na końcu |
 | `card` | 0 kostka, 1 kwadrat, 2 płatek, 3 obłok, 4 kula |
 | `add` | `true`: świecą |

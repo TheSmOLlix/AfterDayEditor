@@ -657,7 +657,8 @@ impl OceanAndLines {
         }
         // Particles that face the camera, the farthest first.
         let (right, up) = (camera.rotation * Vec3::X, camera.rotation * Vec3::Y);
-        let mut flakes: Vec<(f32, Vec3, f32, [f32; 4], [f32; 2])> = Vec::new();
+        // How far, where, half its width and height, colour and look.
+        let mut flakes: Vec<(f32, Vec3, [Vec3; 2], [f32; 4], [f32; 2])> = Vec::new();
         for emitter in cards {
             let look = [emitter.card as f32, emitter.additive as u8 as f32];
             for p in &emitter.particles {
@@ -665,20 +666,30 @@ impl OceanAndLines {
                 let color = emitter.color_at(t);
                 if color[3] > 0.004 {
                     let half = p.size * emitter.swell_at(t) * 0.5;
-                    flakes.push((p.position.distance_squared(camera_pos), p.position, half, color, look));
+                    let way = p.velocity * emitter.streak;
+                    let way = right * way.dot(right) + up * way.dot(up);
+                    let long = way.length();
+                    let (at, axes) = if long > half * 0.1 {
+                        let along = way / long;
+                        let side = along.cross(camera.rotation * Vec3::Z);
+                        (p.position - way * 0.5, [side * half, along * (half + long * 0.5)])
+                    } else {
+                        (p.position, [right * half, up * half])
+                    };
+                    flakes.push((p.position.distance_squared(camera_pos), at, axes, color, look));
                 }
             }
         }
         flakes.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut under: Vec<LineVertex> = Vec::new();
-        for (_, at, half, color, look) in flakes {
+        for (_, at, [side, along], color, look) in flakes {
             if verts.len() + under.len() + 6 > MAX_LINE_VERTICES {
                 break;
             }
             let verts = if look[0] == 2.0 { &mut under } else { &mut verts };
             for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                 verts.push(LineVertex {
-                    pos: (at + (right * x + up * y) * half).to_array(),
+                    pos: (at + side * x + along * y).to_array(),
                     color,
                     card: [x, y, look[0], look[1]],
                 });

@@ -266,9 +266,11 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut held, mut kept) = (None, false);
         for hand in hands {
-            let _ = ctx.run_ui(Default::default(), |ui| {
+            let mut shown = ctx.run_ui(Default::default(), |ui| {
                 kept = draw(ui, &mut world, Some(id), (mode, snap), &mut held, &camera, VIEW, hand);
             });
+            // Nothing is drawn here, and egui minds that.
+            shown.textures_delta.clear();
         }
         (kept, world.actors[0].root_transform)
     }

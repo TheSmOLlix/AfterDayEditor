@@ -38,6 +38,8 @@ pub struct EditorUiState {
     /// Looks for files to import, or for a project.
     pub browser: Option<Browser>,
     pub script: Option<ScriptWindow>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub github: crate::github::GitHub,
     /// Waits for a yes.
     pub asset_to_delete: Option<PathBuf>,
     pub material_graph_asset: Option<MaterialAsset>,
@@ -103,6 +105,8 @@ impl Default for EditorUiState {
             new_asset_name: String::new(),
             browser: None,
             script: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            github: Default::default(),
             asset_to_delete: None,
             material_graph_asset: None,
             material_graph_path: None,
@@ -279,6 +283,7 @@ pub fn draw_editor_ui(
     if ui_state.project_manager_open {
         projects::draw(ui, ui_state, &mut cmd);
         draw_browser(ui.ctx(), ui_state, &mut cmd);
+        draw_github(ui.ctx(), ui_state, &mut cmd);
         return cmd;
     }
 
@@ -339,6 +344,7 @@ pub fn draw_editor_ui(
             if ui.button("Project Manager").clicked() {
                 cmd = UiCommand::ShowProjectManager;
             }
+            github_button(ui, ui_state);
             ui.separator();
 
             if !world.is_playing {
@@ -540,6 +546,7 @@ fn draw_windows(
     let room = ui_state.tablet.keyboard.room(ctx);
     draw_material_graph_window(ctx, room, ui_state, cmd);
     draw_browser(ctx, ui_state, cmd);
+    draw_github(ctx, ui_state, cmd);
     if let Some(window) = &mut ui_state.script {
         if !window.draw(ctx, room, log) {
             ui_state.script = None;
@@ -583,6 +590,36 @@ pub fn ask(ctx: &egui::Context, title: &str, text: &str, answers: [&str; 2]) -> 
 /// A field for one line, as high as a finger needs it.
 pub fn line(text: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
+}
+
+/// Opens the window for GitHub and says how much waits there.
+pub fn github_button(ui: &mut egui::Ui, ui_state: &mut EditorUiState) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let label = match ui_state.github.waiting() {
+            0 => "GitHub".to_string(),
+            count => format!("GitHub ({count})"),
+        };
+        if ui.button(label).clicked() {
+            ui_state.github.show();
+            ui.close();
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (ui, ui_state);
+}
+
+fn draw_github(ctx: &egui::Context, ui_state: &mut EditorUiState, cmd: &mut UiCommand) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if ui_state.github.is_open() {
+        let known = ui_state.known_projects(ctx.input(|i| i.time));
+        let room = ui_state.tablet.keyboard.room(ctx);
+        if let Some(crate::github::Act::Open(root)) = ui_state.github.draw(ctx, room, &known) {
+            *cmd = UiCommand::OpenProject(root);
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (ctx, ui_state, cmd);
 }
 
 fn draw_browser(ctx: &egui::Context, ui_state: &mut EditorUiState, cmd: &mut UiCommand) {

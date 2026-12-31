@@ -159,6 +159,10 @@ fn draw_content(ui: &mut egui::Ui, ui_state: &mut EditorUiState, cmd: &mut UiCom
             if ui.button("Open from a folder...").clicked() {
                 ui_state.browser = Some(Browser::new(Purpose::OpenProject));
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            if ui.button("From GitHub...").clicked() {
+                ui_state.github.show();
+            }
         });
     });
     let projects = ui_state.known_projects(ui.input(|i| i.time));
@@ -186,7 +190,7 @@ pub struct Known {
 }
 
 impl EditorUiState {
-    fn known_projects(&mut self, now: f64) -> Vec<PathBuf> {
+    pub fn known_projects(&mut self, now: f64) -> Vec<PathBuf> {
         if self.known.looked.is_none_or(|then| now - then > 2.0 || now < then) {
             self.known = Known { projects: settings::known_projects(&self.recent_projects), looked: Some(now) };
         }

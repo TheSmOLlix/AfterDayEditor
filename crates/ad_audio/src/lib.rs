@@ -180,6 +180,13 @@ impl<B: Backend> AudioEngine<B> {
         inner.voices.clear();
     }
 
+    /// Reads every sound from its file again.
+    pub fn forget_files(&mut self) {
+        if let Some(inner) = self.inner.as_mut() {
+            inner.sound_cache.clear();
+        }
+    }
+
     /// Loudness of everything together, from 0 to 1.
     pub fn set_master_volume(&mut self, volume: f32) {
         if let Some(inner) = self.inner.as_mut() {

@@ -22,7 +22,7 @@ use web_time::{Instant, SystemTime, UNIX_EPOCH};
 #[cfg_attr(not(target_arch = "wasm32"), path = "net/threads.rs")]
 mod wire;
 
-pub(crate) use wire::open_in_browser;
+pub use wire::open_in_browser;
 
 /// What happened on a socket.
 #[derive(Debug, Clone, PartialEq)]

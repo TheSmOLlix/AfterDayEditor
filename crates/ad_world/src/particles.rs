@@ -43,6 +43,13 @@ pub struct ParticleComponent {
     /// A constant force, besides `gravity`.
     #[serde(default)]
     pub pull: Vec3,
+    /// How fast the air slows particles down: the part of its speed one loses in a second, when
+    /// it is small. 0 is none.
+    #[serde(default)]
+    pub drag: f32,
+    /// A card is drawn as long as the way it flew in this many seconds: sparks leave a streak.
+    #[serde(default)]
+    pub streak: f32,
     /// What a particle looks like: 0 a glowing cube, 1 a square card, 2 a round soft flake,
     /// 3 a soft puff, 4 a lit ball. Cards face the camera; their colours are linear.
     #[serde(default)]
@@ -86,6 +93,8 @@ impl Default for ParticleComponent {
             size_min: 0.0,
             area: Vec3::ZERO,
             pull: Vec3::ZERO,
+            drag: 0.0,
+            streak: 0.0,
             card: 0,
             additive: false,
             ramp: Vec::new(),
@@ -132,8 +141,10 @@ impl ParticleComponent {
                 self.spawn_one_at(origin);
             }
         }
+        let slower = (-self.drag.max(0.0) * dt).exp();
         for particle in &mut self.particles {
             particle.age += dt;
+            particle.velocity *= slower;
             particle.velocity.y += self.gravity * dt;
             particle.velocity += self.pull * dt;
             particle.position += particle.velocity * dt;
@@ -159,10 +170,13 @@ impl ParticleComponent {
         if self.direction != Vec3::ZERO {
             let way = self.direction.normalize();
             let side = way.any_orthonormal_vector();
-            let (turn, tilt) = (
-                self.rand() * std::f32::consts::TAU,
-                (self.rand() * self.cone_deg).to_radians(),
-            );
+            let turn = self.rand() * std::f32::consts::TAU;
+            // All around, as many go to every side; in a cone most go along its middle.
+            let tilt = if self.cone_deg >= 180.0 {
+                (1.0 - 2.0 * self.rand()).clamp(-1.0, 1.0).acos()
+            } else {
+                (self.rand() * self.cone_deg).to_radians()
+            };
             let around = side * turn.cos() + way.cross(side) * turn.sin();
             let dir = way * tilt.cos() + around * tilt.sin();
             let speed = self.speed_min + (self.speed - self.speed_min) * self.rand();
@@ -220,6 +234,35 @@ mod tests {
         assert_eq!(emitter.color_at(0.25), [0.5, 0.5, 0.0, 1.0]);
         assert_eq!(emitter.color_at(1.0)[3], 0.0);
         assert_eq!(emitter.swell_at(0.5), 1.0);
+    }
+
+    #[test]
+    fn a_burst_goes_evenly_to_all_sides_and_the_air_stops_it() {
+        let mut emitter = ParticleComponent {
+            rate: 1.0e5,
+            max_particles: 2000,
+            lifetime: 10.0,
+            direction: Vec3::Y,
+            cone_deg: 180.0,
+            speed: 10.0,
+            speed_min: 10.0,
+            gravity: 0.0,
+            drag: 2.0,
+            ..Default::default()
+        };
+        emitter.step(Vec3::ZERO, 0.02);
+        assert_eq!(emitter.particles.len(), 2000);
+        // On a ball, each slice of the same height holds the same number.
+        let low = emitter.particles.iter().filter(|p| p.velocity.normalize().y.abs() < 0.5).count();
+        assert!((900..1100).contains(&low), "{low} of 2000 in the middle half");
+        emitter.emitting = false;
+        for _ in 0..300 {
+            emitter.step(Vec3::ZERO, 0.02);
+        }
+        // 10 m/s that lose twice their value a second come 5 m far.
+        for p in &emitter.particles {
+            assert!((4.7..5.1).contains(&p.position.length()), "{}", p.position.length());
+        }
     }
 
     #[test]

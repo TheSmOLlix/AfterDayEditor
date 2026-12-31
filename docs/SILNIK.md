@@ -16,6 +16,7 @@ Silnik jest napisany w **Rust** i używa `wgpu` (grafika), `winit` (okna), `egui
 | `ad_lua` | skrypty sceny (`lib.rs`), ekrany gry (`screen.rs`), internet (`net.rs`) |
 | `ad_net` | pokoje i przesyłanie graczy |
 | `ad_render` | rysowanie |
+| `ad_github` | projekt w repozytorium: logowanie, pobieranie, aktualizacje, wysyłanie |
 | `ad_editor` | okno, edytor, układ dla tabletu i uruchamianie gier |
 
 Shadery są w `assets/shaders/` i wchodzą do programu:

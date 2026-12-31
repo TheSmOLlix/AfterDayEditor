@@ -33,6 +33,7 @@ Na tablecie edytor zapyta o dostęp do plików. Z nim projekty leżą w folderze
 - **+ Add** wstawia obiekty przed kamerę. **▶ Play** uruchamia grę na całym ekranie, z gałką i przyciskami, a **⏹ Stop** wraca do edycji.
 - Edytor ma własną klawiaturę ze znakami do programowania, polskimi literami i strzałkami. Chowa się, gdy podłączona jest prawdziwa.
 - Skrypty Lua i inne pliki tekstowe otwiera i zapisuje panel **Files**.
+- **☰ → GitHub** pobiera grę z repozytorium, aktualizuje ją i wysyła zmiany ([opis](docs/github.md)).
 - Wielkość przycisków zmienia **Size** w menu ☰.
 - Gdy system zamknie edytor w tle, przy następnym otwarciu projektu można przywrócić niezapisaną scenę.
 

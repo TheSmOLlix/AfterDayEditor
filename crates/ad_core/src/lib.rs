@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 /// The number of this engine, counted in hexadecimal: one more with every change that is sent
 /// out. (Cargo, Android and the games on it want decimal versions and keep their own.)
-pub const ENGINE_VERSION: u32 = 0x1c;
+pub const ENGINE_VERSION: u32 = 0x1e;
 
 /// As it is shown: "0x1B".
 pub fn engine_version() -> String {

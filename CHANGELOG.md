@@ -1,5 +1,14 @@
 # Zmiany
 
+## 0.1.2
+
+- **GitHub w edytorze.** Zaloguj się, wybierz repozytorium i plik projektu gry, a edytor ją pobierze i otworzy. Działa na tablecie, na Windows i na Linuksie. [Opis krok po kroku](https://github.com/TheSmOLlix/AfterDayEditor/blob/main/docs/github.md).
+- **Aktualizacje gry z GitHuba:** pobierają się tylko zmienione pliki. Mogą też przychodzić same.
+- **Wysyłanie zmian** z edytora: zaznacz pliki, napisz, co się zmieniło, i naciśnij **Send**.
+- **Nic nie ginie:** gdy ten sam plik zmienił się tu i na GitHubie, edytor pyta, który zostawić, i odkłada kopię.
+- **Klucze i hasła** są rozpoznawane i nie wysyłają się same.
+- **Cząstki:** nowe pola `drag` (hamowanie w powietrzu) i `streak` (smugi iskier), a wybuchy lecą równo na wszystkie strony.
+
 ## 0.1.1
 
 - **Dokumentacja** po polsku: pierwsza gra krok po kroku, edytor, komponenty, wszystkie funkcje Lua, menu gry, gra wieloosobowa i wydawanie gry.

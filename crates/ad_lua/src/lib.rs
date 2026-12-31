@@ -1570,7 +1570,8 @@ impl LuaRuntime {
 
         // World.spawn_particles{ name=, x=, y=, z=, rate=, lifetime=, max=, dx=, dy=, dz=, cone=,
         //   speed=, speed_min=, size=, size_min=, ax=, ay=, az= (half the box they start in),
-        //   px=, py=, pz= (force), r=, g=, b=, a=, r2=, g2=, b2=, a2= (colour at the end),
+        //   px=, py=, pz= (force), drag= (how fast the air stops them),
+        //   streak= (cards as long as the way of so many seconds), r=, g=, b=, a=, r2=, g2=, b2=, a2= (colour at the end),
         //   card= (0 cube, 1 square, 2 flake, 3 puff, 4 ball), add= (cards that glow),
         //   ramp={ {when,r,g,b,a}, ... }, swell={ {when, times}, ... } }
         let wb_particles = bridge.clone();
@@ -1603,6 +1604,8 @@ impl LuaRuntime {
                     size_min: n("size_min", size)?,
                     area: v("ax", "ay", "az")?,
                     pull: v("px", "py", "pz")?,
+                    drag: n("drag", 0.0)?,
+                    streak: n("streak", 0.0)?,
                     gravity: 0.0,
                     color,
                     color_end,

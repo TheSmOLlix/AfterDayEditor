@@ -8,6 +8,7 @@
 | [Skrypty Lua](skrypty.md) | Wszystkie funkcje dla skryptów na scenie |
 | [Menu i napisy](ekrany.md) | `menu.lua`: własne ekrany, przyciski, ustawienia, zapisy |
 | [Gra wieloosobowa](wieloosobowa.md) | Pokoje, wspólne wartości, rozmowa głosowa |
+| [GitHub](github.md) | Pobieranie gry z repozytorium, aktualizacje i wysyłanie zmian |
 | [Wydawanie gry](wydawanie.md) | Program na Windows, APK i strona internetowa z Twojej gry |
 | [Silnik od środka](SILNIK.md) | Dla osób, które zmieniają kod w Rust |
 

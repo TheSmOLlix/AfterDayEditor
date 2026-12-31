@@ -20,6 +20,8 @@ env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
   RUST: 1.100.1
+  # Of an OAuth app of yours, so that people can sign in on GitHub with a code. Not a secret.
+  AFTERDAY_GITHUB_CLIENT_ID: ${{ vars.AFTERDAY_GITHUB_CLIENT_ID }}
 
 defaults:
   run:

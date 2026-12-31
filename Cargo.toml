@@ -8,12 +8,13 @@ members = [
     "crates/ad_audio",
     "crates/ad_lua",
     "crates/ad_net",
+    "crates/ad_github",
     "crates/ad_render",
     "crates/ad_editor",
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 

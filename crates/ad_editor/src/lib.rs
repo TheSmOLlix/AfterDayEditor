@@ -23,6 +23,8 @@ mod touch;
 mod wine;
 mod browse;
 mod gestures;
+#[cfg(not(target_arch = "wasm32"))]
+mod github;
 mod gizmo;
 mod keyboard;
 mod projects;
@@ -113,6 +115,9 @@ struct GpuApp {
     printed: u64,
     asset_loader: ad_assets::AssetLoader,
     watched: std::collections::HashMap<PathBuf, std::time::SystemTime>,
+    /// When it was last tried to put an update into the project.
+    #[cfg(not(target_arch = "wasm32"))]
+    asked_for_room: Instant,
 }
 
 enum ActorEditorSource {
@@ -608,6 +613,8 @@ impl GpuApp {
             printed: 0,
             asset_loader: ad_assets::AssetLoader::new(2),
             watched: std::collections::HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            asked_for_room: Instant::now(),
         })
     }
 
@@ -1128,19 +1135,98 @@ impl GpuApp {
         self.ui_state.active_project_path.join(".adcache/unsaved").join(name)
     }
 
+    /// The scene as it is edited, also while something else is on the screen.
+    fn edited_world(&self) -> &World {
+        let playing = self.ui_state.world_snapshot_before_play.as_ref().filter(|_| self.world.is_playing);
+        playing.or(self.parked.as_ref().map(|parked| &parked.world)).unwrap_or(&self.world)
+    }
+
+    fn is_saved(&self) -> bool {
+        let text = |world: &World| serde_json::to_string(world).ok();
+        let saved = World::load_from_file(Path::new(&self.ui_state.world_file_path));
+        saved.is_ok_and(|saved| text(&saved) == text(self.edited_world()))
+    }
+
+    /// What GitHub brought.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn follow_github(&mut self) {
+        if self.game_only {
+            return;
+        }
+        let project = self.ui_state.active_project_path.clone();
+        let open = !self.ui_state.project_manager_open;
+        match self.ui_state.github.follow(open.then_some(project.as_path())) {
+            Some(github::Act::Open(root)) => {
+                self.keep_unsaved_work();
+                if let Err(error) = self.open_project(&root) {
+                    self.log.error("GitHub", error.to_string());
+                    self.ui_state.project_manager_message = error.to_string();
+                }
+            }
+            Some(github::Act::Update) => self.update_from_github(&project),
+            None => {}
+        }
+    }
+
+    /// Why files of the project cannot be exchanged now.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn busy_with(&self) -> Option<&'static str> {
+        if self.world.is_playing {
+            Some("Stop the game first, then update.")
+        } else if self.parked.is_some() || self.ui_state.material_graph_asset.is_some() {
+            Some("Finish the actor or material that you edit first, then update.")
+        } else if self.ui_state.script.as_ref().is_some_and(script_window::ScriptWindow::is_changed) {
+            Some("Save the text that you edit first, then update.")
+        } else if !self.is_saved() {
+            Some("The scene has changes. Save it first, then update.")
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn update_from_github(&mut self, root: &Path) {
+        // An update that nobody waits for comes as soon as nothing is in its way.
+        let by_itself = self.ui_state.github.updates_by_itself();
+        if by_itself && self.asked_for_room.elapsed().as_secs_f32() < 2.0 {
+            return;
+        }
+        self.asked_for_room = Instant::now();
+        if let Some(why) = self.busy_with() {
+            if !by_itself {
+                self.ui_state.github.put_off(why);
+            }
+            return;
+        }
+        let Some(files) = self.ui_state.github.update() else { return };
+        if files.is_empty() {
+            return;
+        }
+        self.log.info("GitHub", format!("Updated: {}", files.join(", ")));
+        let scene = PathBuf::from(&self.ui_state.world_file_path);
+        let selected = self.ui_state.selected_actor;
+        self.audio_runtime.forget_files();
+        if let Err(error) = self.open_project(root) {
+            self.log.error("GitHub", error.to_string());
+            return;
+        }
+        if scene.is_file() && scene != Path::new(&self.ui_state.world_file_path) {
+            self.execute_command(UiCommand::LoadWorld(scene));
+        }
+        if selected.is_some_and(|id| self.world.find_actor(id).is_some()) {
+            self.ui_state.selected_actor = selected;
+        }
+    }
+
     /// Android may end a program that is not on the screen without asking it.
     fn keep_unsaved_work(&mut self) {
         if self.game_only || self.ui_state.project_manager_open {
             return;
         }
-        let playing = self.ui_state.world_snapshot_before_play.as_ref().filter(|_| self.world.is_playing);
-        let world = playing.or(self.parked.as_ref().map(|parked| &parked.world)).unwrap_or(&self.world);
-        let text = |world: &World| serde_json::to_string(world).ok();
-        let saved = World::load_from_file(Path::new(&self.ui_state.world_file_path));
         let file = self.rescue_file();
-        if saved.is_ok_and(|saved| text(&saved) == text(world)) {
+        if self.is_saved() {
             let _ = fs::remove_file(file);
-        } else if let Err(error) = world.save_to_file(&file) {
+        } else if let Err(error) = self.edited_world().save_to_file(&file) {
             self.log.error("World", format!("Could not keep the unsaved scene: {error}"));
         }
     }
@@ -1222,6 +1308,7 @@ impl GpuApp {
                 self.ui_state.project_manager_open = true;
             }
             UiCommand::OpenProject(path) => {
+                self.keep_unsaved_work();
                 if let Err(error) = self.open_project(&path) {
                     self.ui_state.project_manager_message = error.to_string();
                 }
@@ -1868,6 +1955,8 @@ impl GpuApp {
         self.lua_runtime
             .set_frame_stats(self.ui_state.fps, self.ui_state.frame_ms);
         self.poll_assets();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_github();
         self.dress();
 
         self.perf.start();

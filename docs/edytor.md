@@ -10,7 +10,7 @@ Pierwszy ekran pokazuje Twoje projekty i tworzy nowe:
 | **Materials and lights** | pokaz materiałów i świateł |
 | **Empty** | nic |
 
-Projekty leżą w folderze `AfterDayEditor`: na tablecie w jego pamięci (po naciśnięciu **Allow access**), na komputerze w folderze użytkownika. **Open from a folder...** otwiera projekt z dowolnego innego miejsca. Do projektów wraca się przez **☰ → Projects**.
+Projekty leżą w folderze `AfterDayEditor`: na tablecie w jego pamięci (po naciśnięciu **Allow access**), na komputerze w folderze użytkownika. **Open from a folder...** otwiera projekt z dowolnego innego miejsca, a **From GitHub...** [pobiera go z repozytorium](github.md). Do projektów wraca się przez **☰ → Projects**.
 
 ## Układ dla palców
 
@@ -127,7 +127,7 @@ MojaGra/
     Fonts/                 czcionki .ttf i .otf do menu
 ```
 
-Obok plików powstają `.meta`. **Nie usuwaj ich i przenoś razem z plikami**, bo po nich scena rozpoznaje swoje modele. Projekt to zwykły folder: można go skopiować na inne urządzenie albo trzymać w Git.
+Obok plików powstają `.meta`. **Nie usuwaj ich i przenoś razem z plikami**, bo po nich scena rozpoznaje swoje modele. Projekt to zwykły folder: można go skopiować na inne urządzenie albo [trzymać na GitHubie](github.md).
 
 ## Częste kłopoty
 

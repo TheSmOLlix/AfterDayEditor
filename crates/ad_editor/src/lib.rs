@@ -81,6 +81,8 @@ struct GpuApp {
     device: wgpu::Device,
     queue: wgpu::Queue,
     surface_config: wgpu::SurfaceConfiguration,
+    /// The picture did not fit the window the last time and has to be tried again.
+    misfit: bool,
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
@@ -243,7 +245,7 @@ impl ActorEditorWindow {
         }
         self.surface_config.width = width;
         self.surface_config.height = height;
-        self.surface.configure(device, &self.surface_config);
+        fit(&self.surface, device, &self.surface_config);
     }
 
     fn render_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, time_sec: f32) -> bool {
@@ -384,6 +386,20 @@ struct Gpu {
     queue: wgpu::Queue,
 }
 
+/// Fits the picture to its window, or says that this did not work, where it would otherwise end the
+/// program.
+fn fit(surface: &wgpu::Surface<'_>, device: &wgpu::Device, wanted: &wgpu::SurfaceConfiguration) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(device, wanted);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(error) = pollster::block_on(scope.pop()) {
+        log::error!("The window's picture of {}x{}: {error}", wanted.width, wanted.height);
+        return false;
+    }
+    true
+}
+
 impl Gpu {
     fn instance() -> wgpu::Instance {
         // WGPU_BACKEND=vulkan or =dx12 decides, where it is set.
@@ -410,7 +426,8 @@ impl Gpu {
     fn instance_with(backends: wgpu::Backends) -> wgpu::Instance {
         wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
-            flags: wgpu::InstanceFlags::default(),
+            // WGPU_DEBUG=1 and WGPU_VALIDATION=1 let DirectX and Vulkan say more.
+            flags: wgpu::InstanceFlags::default().with_env(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             backend_options: wgpu::BackendOptions::default(),
             display: None,
@@ -588,6 +605,7 @@ impl GpuApp {
             device,
             queue,
             surface_config,
+            misfit: false,
             egui_ctx,
             egui_state,
             egui_renderer,
@@ -695,7 +713,7 @@ impl GpuApp {
         self.surface_config.width = width;
         self.surface_config.height = height;
         if let Some(surface) = &self.surface {
-            surface.configure(&self.device, &self.surface_config);
+            self.misfit = !fit(surface, &self.device, &self.surface_config);
         }
     }
 
@@ -2051,7 +2069,10 @@ impl GpuApp {
             }
         }
 
-        let Some(surface) = &self.surface else {
+        if self.misfit {
+            self.resize(self.surface_config.width, self.surface_config.height);
+        }
+        let Some(surface) = self.surface.as_ref().filter(|_| !self.misfit) else {
             return;
         };
         let output_frame = match surface.get_current_texture() {
@@ -2325,6 +2346,9 @@ impl GpuApp {
         cmd_bufs.push(encoder.finish());
         self.queue.submit(cmd_bufs);
         self.queue.present(output_frame);
+        // DirectX refuses to resize the picture while anything still holds on to a part of it, and
+        // the game may ask for that below.
+        drop(surface_view);
         self.perf.end(perf::PRESENT);
         // The browser decides when it draws.
         let limit = self.game.fps_limit();

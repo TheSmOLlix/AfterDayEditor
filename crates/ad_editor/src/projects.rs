@@ -209,4 +209,24 @@ mod tests {
         assert!(world.actors.iter().any(|actor| solid(&actor)));
         assert!(Template::Empty.world("Nothing").actors.is_empty());
     }
+    #[test]
+    fn the_player_walks_at_every_frame_rate() {
+        for start in 0..40 {
+            for fps in [240.0, 90.0, 60.0, 59.0, 45.0, 31.0, 24.0, 15.0, 10.0, 4.0] {
+                let mut world = Template::Start.world("Walk");
+                world.actors.iter_mut().filter(|a| a.is_player()).for_each(|a| a.root_transform.position.z += start as f32 * 0.037);
+                let mut lua = ad_lua::LuaRuntime::new().unwrap();
+                let mut log = ad_core::EngineLog::default();
+                let mut input = ad_core::InputState::default();
+                input.set_key("W", true);
+                // Frames are never all as long as each other. The slowest ones count as a tenth of a second.
+                for i in 0..(7.0 * f32::max(fps, 10.0)) as u32 {
+                    let uneven = 1.0 + 0.3 * (i as f32 * 1.7).sin();
+                    lua.step_world(&mut world, &input, &mut log, uneven / fps);
+                }
+                let at = world.local_player().unwrap().root_transform.position;
+                assert!(at.z < -8.0, "stopped at {at} with {fps} FPS");
+            }
+        }
+    }
 }

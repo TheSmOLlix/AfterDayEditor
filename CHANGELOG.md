@@ -1,5 +1,12 @@
 # Zmiany
 
+## 0.1.1
+
+- **Dokumentacja** po polsku: pierwsza gra krok po kroku, edytor, komponenty, wszystkie funkcje Lua, menu gry, gra wieloosobowa i wydawanie gry.
+- **Nowym plikom można nadać nazwę.** Wcześniej stuknięcie w pole **Name** zamykało menu.
+- **Menu ☰ zostaje otwarte**, gdy zmienia się wielkość przycisków i inne ustawienia.
+- **Gracz nie utyka w podłodze**, gdy gra ma około 30 klatek na sekundę lub mniej.
+
 ## 0.1.0
 
 Pierwsza wersja edytora jako osobnego programu na Androida, Windows i Linuksa.

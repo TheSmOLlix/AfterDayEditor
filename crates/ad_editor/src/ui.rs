@@ -100,7 +100,7 @@ impl Default for EditorUiState {
             content_browser_path: PathBuf::from("Content"),
             content_browser_filter: String::new(),
             selected_asset: None,
-            new_asset_name: "NewAsset".to_string(),
+            new_asset_name: String::new(),
             browser: None,
             script: None,
             asset_to_delete: None,
@@ -737,6 +737,15 @@ pub fn new_place(from: Vec3, rotation: Quat) -> Vec3 {
     (place * 4.0).round() / 4.0
 }
 
+/// A menu that does not close when something in it is touched, for those with more than buttons.
+/// What is chosen has to close it. The keyboard on the screen lies outside: with a field to type
+/// in, no touch may close it at all.
+pub fn lasting_menu(ui: &mut egui::Ui, label: &str, types: bool, add: impl FnOnce(&mut egui::Ui)) {
+    use egui::containers::menu::{MenuButton, MenuConfig};
+    let close = if types { egui::PopupCloseBehavior::IgnoreClicks } else { egui::PopupCloseBehavior::CloseOnClickOutside };
+    MenuButton::new(label).config(MenuConfig::new().close_behavior(close)).ui(ui, add);
+}
+
 /// What can be put into the scene.
 pub fn draw_spawn_menu(
     ui: &mut egui::Ui,
@@ -1090,15 +1099,16 @@ pub fn draw_content_browser(ui: &mut egui::Ui, ui_state: &mut EditorUiState, hei
                 ui_state.content_browser_path = parent.to_path_buf();
             }
         }
-        ui.menu_button("+ Add", |ui| {
+        lasting_menu(ui, "+ Add", true, |ui| {
             ui.label("Name");
-            ui.add(line(&mut ui_state.new_asset_name));
+            ui.add(line(&mut ui_state.new_asset_name).hint_text("NewAsset"));
             let folder = ui_state.content_browser_path.clone();
             let name = safe_asset_name(&ui_state.new_asset_name);
+            let mut made = false;
             let mut new = |label: &str, make: &dyn Fn() -> UiCommand| {
                 if ui.button(label).clicked() {
                     *cmd = make();
-                    ui.close();
+                    made = true;
                 }
             };
             new("New Script", &|| UiCommand::CreateScript(folder.join(format!("{name}.lua"))));
@@ -1109,6 +1119,11 @@ pub fn draw_content_browser(ui: &mut egui::Ui, ui_state: &mut EditorUiState, hei
                 UiCommand::CreateTerrainAsset(folder.join(format!("{name}_Terrain.adactor.json")))
             });
             new("New Folder", &|| UiCommand::CreateFolder(folder.join(&name)));
+            ui.separator();
+            if ui.button("Cancel").clicked() || made {
+                ui_state.new_asset_name.clear();
+                ui.close();
+            }
         });
         if ui.button("Import...").clicked() {
             ui_state.browser = Some(Browser::new(Purpose::Import(ui_state.content_browser_path.clone())));

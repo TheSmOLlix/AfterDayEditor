@@ -258,7 +258,7 @@ fn draw_bar(
     cmd: &mut UiCommand,
 ) {
     ui.horizontal_centered(|ui| {
-        ui.menu_button("☰", |ui| draw_menu(ui, ui_state, cmd));
+        crate::ui::lasting_menu(ui, "☰", false, |ui| draw_menu(ui, ui_state, cmd));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui_state.alone.is_some() {
                 if ui.button("✔ Done").on_hover_text("Back to the scene").clicked() {

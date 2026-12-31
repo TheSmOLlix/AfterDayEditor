@@ -132,16 +132,22 @@ impl PhysicsRuntime {
                 player.vertical_velocity = player.jump_speed;
                 player.grounded = false;
             }
-            player.vertical_velocity += GRAVITY * dt;
-            let desired = (wish * speed + Vec3::Y * player.vertical_velocity) * dt;
-
-            let (moved, grounded) =
-                self.move_capsule(id, &player, actor.root_transform.position, desired, dt);
-            actor.root_transform.position += moved;
-            player.grounded = grounded;
-            if grounded {
-                player.vertical_velocity = 0.0;
+            // Within a longer step it falls so far that it gets into the ground and is stuck there.
+            let steps = (dt * 60.0 - 0.01).ceil().max(1.0);
+            let step = dt / steps;
+            let mut grounded = false;
+            for _ in 0..steps as u32 {
+                player.vertical_velocity += GRAVITY * step;
+                let desired = (wish * speed + Vec3::Y * player.vertical_velocity) * step;
+                let moved;
+                (moved, grounded) =
+                    self.move_capsule(id, &player, actor.root_transform.position, desired, step);
+                actor.root_transform.position += moved;
+                if grounded {
+                    player.vertical_velocity = 0.0;
+                }
             }
+            player.grounded = grounded;
 
             let gap = if grounded { self.feet_gap(id, &player, actor.root_transform.position) } else { 0.0 };
             // Softly, for the edges of steps and stones.

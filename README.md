@@ -4,6 +4,8 @@ Edytor gier 3D, który działa na **tablecie z Androidem**, na **Windows** i na 
 
 ![Edytor w układzie dla tabletu](docs/tablet.png)
 
+**[Dokumentacja](docs/README.md)** · [Pierwsza gra w 10 minut](docs/pierwsza-gra.md) · [Funkcje Lua](docs/skrypty.md)
+
 ## Pobieranie
 
 Gotowe programy są w zakładce **Releases**:
@@ -34,6 +36,8 @@ Na tablecie edytor zapyta o dostęp do plików. Z nim projekty leżą w folderze
 - Wielkość przycisków zmienia **Size** w menu ☰.
 - Gdy system zamknie edytor w tle, przy następnym otwarciu projektu można przywrócić niezapisaną scenę.
 
+Więcej: [Edytor](docs/edytor.md).
+
 Na komputerze ten widok włącza się sam przy pierwszym dotknięciu ekranu albo opcją **Touch interface**. Bez niej jest zwykły układ dla myszki i klawiatury: prawy przycisk i `W/A/S/D/Q/E` latają kamerą, `W/E/R` wybiera uchwyty, `F` pokazuje wybrany obiekt, `Ctrl+D` go powiela, `Ctrl+S` zapisuje.
 
 ## Budowanie ze źródeł
@@ -53,5 +57,3 @@ python tools/android/build.py --editor AfterDayEditor.apk
 Czego potrzebuje każdy z tych skryptów, mówi jego początek. Nowa pozycja na górze [CHANGELOG.md](CHANGELOG.md) sprawia, że GitHub sam buduje wszystkie trzy wersje i dodaje je do Releases.
 
 Android instaluje nową wersję na starą tylko wtedy, gdy obie mają ten sam podpis. Żeby podpis był stały, dodaj w sekretach repozytorium swój klucz: `ANDROID_KEYSTORE_BASE64` i, jeśli hasło nie brzmi `android`, `ANDROID_KEYSTORE_PASSWORD`.
-
-O silniku, skryptach Lua i pakowaniu gier: [docs/SILNIK.md](docs/SILNIK.md).

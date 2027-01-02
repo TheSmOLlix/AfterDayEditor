@@ -68,7 +68,7 @@ jobs:
       - name: Run
         run: |
           pip install -q pillow
-          unzip -q editor.zip
+          python -m zipfile -e editor.zip .
           python .github/try_windows.py AfterDayEditor/AfterDayEditor.exe pictures .github/trial ${{ matrix.how == 'play' && '--play' || '' }}
       - uses: actions/upload-artifact@v6
         if: always()

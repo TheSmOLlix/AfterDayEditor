@@ -1,5 +1,10 @@
 # Zmiany
 
+## 0.1.6
+
+- **Gry nie zamykają już programu na Windows.** Gdy gra zmieniała synchronizację pionową (VSync), DirectX 12 odmawiał i wszystko się wyłączało.
+- Zmiana rozmiaru okna, na którą karta graficzna się nie zgodzi, nie wyłącza już edytora.
+
 ## 0.1.5
 
 **Nowe funkcje skryptów** ([opis i przykłady](https://github.com/TheSmOLlix/AfterDayEditor/blob/main/docs/skrypty.md))

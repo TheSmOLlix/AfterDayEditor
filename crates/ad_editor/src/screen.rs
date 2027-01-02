@@ -228,7 +228,7 @@ impl ScreenPainter {
     ) {
         if !self.images.contains_key(rel_path) {
             let loaded = self.project_root.as_ref().and_then(|root| {
-                let path = root.join(rel_path.trim_start_matches(['/', '\\']));
+                let path = ad_core::files::within(root, rel_path)?;
                 let bytes = ad_core::files::read(&path).ok()?;
                 let mut decoded = image::load_from_memory(&bytes).ok()?;
                 // A picture the graphics card would refuse is made smaller.

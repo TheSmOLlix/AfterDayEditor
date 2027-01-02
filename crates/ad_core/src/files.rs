@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
@@ -149,6 +149,14 @@ pub fn packed_below(folder: &Path) -> Option<Vec<PathBuf>> {
     let (mounted, name) = inside(folder)?;
     let files = mounted.archive.below(&name);
     Some(files.map(|rest| folder.join(rest)).collect())
+}
+
+/// Where a file named by a script lies, or `None` if that is not inside of the project. A leading
+/// slash means the project folder too.
+pub fn within(root: &Path, name: &str) -> Option<PathBuf> {
+    let name = Path::new(name.trim_start_matches(['/', '\\']));
+    let inside = name.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    inside.then(|| root.join(name))
 }
 
 /// The name in the archive that a path stands for, if the path lies in a packed project.

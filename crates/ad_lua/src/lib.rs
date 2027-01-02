@@ -1360,10 +1360,9 @@ impl LuaRuntime {
                 let Some(root) = root else {
                     return Ok(mlua::Value::Nil);
                 };
-                let path = root.join(rel.trim_start_matches(['/', '\\']));
-                let text = match ad_core::files::read_to_string(&path) {
-                    Ok(s) => s,
-                    Err(_) => return Ok(mlua::Value::Nil),
+                let text = match ad_core::files::within(&root, &rel).map(|path| ad_core::files::read_to_string(&path)) {
+                    Some(Ok(s)) => s,
+                    _ => return Ok(mlua::Value::Nil),
                 };
                 let val: serde_json::Value = serde_json::from_str(&text)
                     .map_err(|e| mlua::Error::runtime(format!("invalid JSON: {e}")))?;
@@ -1378,10 +1377,9 @@ impl LuaRuntime {
             lua.create_function(move |lua, (rel, args): (String, mlua::Variadic<mlua::Value>)| {
                 let root = require_bridge.with_state(|st| st.project_root.clone());
                 let root = root.ok_or_else(|| mlua::Error::runtime("no project is open"))?;
-                if rel.contains("..") || std::path::Path::new(&rel).is_absolute() {
-                    return Err(mlua::Error::runtime("only files of the project can be required"));
-                }
-                let source = ad_core::files::read_to_string(&root.join(&rel))
+                let path = ad_core::files::within(&root, &rel)
+                    .ok_or_else(|| mlua::Error::runtime("only files of the project can be required"))?;
+                let source = ad_core::files::read_to_string(&path)
                     .map_err(|e| mlua::Error::runtime(format!("{rel}: {e}")))?;
                 let env = lua.create_table()?;
                 let meta = lua.create_table()?;

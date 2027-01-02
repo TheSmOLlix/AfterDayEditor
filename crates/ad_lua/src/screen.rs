@@ -839,10 +839,9 @@ fn register(lua: &Lua, shared: &Shared) -> mlua::Result<()> {
         "read_json",
         lua.create_function(move |lua, rel: String| {
             let root = to.lock()?.project_root.clone();
-            let path = root.join(rel.trim_start_matches(['/', '\\']));
-            let text = match files::read_to_string(&path) {
-                Ok(s) => s,
-                Err(_) => return Ok(mlua::Value::Nil),
+            let text = match files::within(&root, &rel).map(|path| files::read_to_string(&path)) {
+                Some(Ok(s)) => s,
+                _ => return Ok(mlua::Value::Nil),
             };
             let val: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|e| mlua::Error::runtime(format!("invalid JSON: {e}")))?;
@@ -857,13 +856,9 @@ fn register(lua: &Lua, shared: &Shared) -> mlua::Result<()> {
         "require",
         lua.create_function(move |lua, (rel, args): (String, mlua::Variadic<mlua::Value>)| {
             let root = to.lock()?.project_root.clone();
-            let inside = Path::new(&rel)
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)));
-            if !inside {
-                return Err(mlua::Error::runtime("only files of the project can be required"));
-            }
-            let source = files::read_to_string(&root.join(&rel))
+            let path = files::within(&root, &rel)
+                .ok_or_else(|| mlua::Error::runtime("only files of the project can be required"))?;
+            let source = files::read_to_string(&path)
                 .map_err(|e| mlua::Error::runtime(format!("{rel}: {e}")))?;
             let env = lua.create_table()?;
             let meta = lua.create_table()?;
@@ -885,7 +880,7 @@ fn register(lua: &Lua, shared: &Shared) -> mlua::Result<()> {
         "exists",
         lua.create_function(move |_, rel: String| {
             let root = to.lock()?.project_root.clone();
-            Ok(files::modified(&root.join(rel.trim_start_matches(['/', '\\']))).is_ok())
+            Ok(files::within(&root, &rel).is_some_and(|path| files::modified(&path).is_ok()))
         })?,
     )?;
 
@@ -895,8 +890,8 @@ fn register(lua: &Lua, shared: &Shared) -> mlua::Result<()> {
         "image_size",
         lua.create_function(move |_, rel: String| {
             let root = to.lock()?.project_root.clone();
-            let size = files::read(&root.join(rel.trim_start_matches(['/', '\\'])))
-                .ok()
+            let size = files::within(&root, &rel)
+                .and_then(|path| files::read(&path).ok())
                 .and_then(|bytes| {
                     image::ImageReader::new(std::io::Cursor::new(bytes))
                         .with_guessed_format()

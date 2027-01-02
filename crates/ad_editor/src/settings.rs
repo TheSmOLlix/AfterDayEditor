@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALES: std::ops::RangeInclusive<f32> = 0.7..=1.6;
+pub const SCALES: std::ops::RangeInclusive<f32> = 0.6..=2.0;
+/// How fast the editor camera can fly, set with the wheel over the viewport.
+pub const CAMERA_SPEEDS: std::ops::RangeInclusive<f32> = 1.0..=8.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -20,6 +22,10 @@ pub struct Settings {
     pub snap: bool,
     /// One finger turns the camera around the selected thing instead of looking around.
     pub orbit: bool,
+    /// The panels that were pulled out into windows.
+    pub floating: std::collections::BTreeSet<String>,
+    /// Of the editor camera, within `CAMERA_SPEEDS`.
+    pub camera_speed: f32,
 }
 
 impl Default for Settings {
@@ -30,6 +36,8 @@ impl Default for Settings {
             keyboard: true,
             snap: false,
             orbit: false,
+            floating: Default::default(),
+            camera_speed: *CAMERA_SPEEDS.end(),
         }
     }
 }

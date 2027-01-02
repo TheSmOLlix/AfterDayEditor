@@ -1,11 +1,16 @@
 //! The editor and the player of games. `main.rs` starts it on a computer, `android.rs` on a phone
 //! and `web.rs` in a browser.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod agent;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod builder;
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod console;
+mod dock;
 #[cfg(feature = "debug_tools")]
 mod debug_menu;
 mod game;
@@ -49,7 +54,9 @@ use ad_world::{
 };
 use web_time::Instant;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, ElementState, MouseButton, TouchPhase, WindowEvent};
+use winit::event::{
+    DeviceEvent, ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, NamedKey, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowAttributes, WindowId};
@@ -563,6 +570,8 @@ impl GpuApp {
                 .to_string(),
             ..Default::default()
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        ui_state.agent.load();
         ui_state.desired_viewport_size = [1280, 720];
 
         let mut log = EngineLog::default();
@@ -1013,6 +1022,47 @@ impl GpuApp {
         }
     }
 
+    /// Looking around in the editor while the right button is held: the cursor is hidden and
+    /// kept in the middle of the viewport, so the mouse never runs out of room.
+    fn set_mouse_look(&mut self, on: bool) {
+        if on == self.rmb_held {
+            return;
+        }
+        self.rmb_held = on;
+        // Fingers have no pointer that could be held.
+        if ad_core::by_touch() {
+            return;
+        }
+        if on {
+            self.center_cursor();
+            // Where it cannot be locked (X11, Windows) it is put back after every movement.
+            let grabbed = self
+                .window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined));
+            if let Err(error) = grabbed {
+                self.log
+                    .warn("Input", format!("Could not hold the mouse: {error}"));
+            }
+        } else {
+            self.center_cursor();
+            let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+        }
+        self.window.set_cursor_visible(!on);
+    }
+
+    fn center_cursor(&self) {
+        if let Some(view) = self.ui_state.viewport_rect {
+            let middle = view.center();
+            let scale = self.egui_ctx.pixels_per_point();
+            // Refused where the cursor is locked or may not be moved, and then it stays put anyway.
+            let _ = self.window.set_cursor_position(winit::dpi::PhysicalPosition::new(
+                middle.x * scale,
+                middle.y * scale,
+            ));
+        }
+    }
+
     /// The player wants the cursor back, or another window is in front.
     fn release_mouse(&mut self) {
         self.game.pause();
@@ -1047,7 +1097,21 @@ impl GpuApp {
         self.resize(self.surface_config.width, self.surface_config.height);
     }
 
+    fn change_camera_speed(&mut self, notches: f32) {
+        let settings = &mut self.ui_state.settings;
+        let speeds = settings::CAMERA_SPEEDS;
+        let speed = (settings.camera_speed + notches * 0.5).clamp(*speeds.start(), *speeds.end());
+        if speed != settings.camera_speed {
+            settings.camera_speed = speed;
+            settings.save();
+        }
+        self.window.request_redraw();
+    }
+
     fn update_fly_camera(&mut self, dt: f32) {
+        let speeds = settings::CAMERA_SPEEDS;
+        let speed = self.ui_state.settings.camera_speed;
+        self.fly_cam.speed = speed.clamp(*speeds.start(), *speeds.end());
         // WASD walks the editor camera whenever the viewport is under the cursor.
         // Right mouse still aims, but it is no longer required just to move.
         let motion = std::mem::take(&mut self.ui_state.tablet.motion);
@@ -1978,12 +2042,38 @@ impl GpuApp {
     }
 
     /// Nobody touches the tablet and nothing moves: it need not draw as often as it can.
+    fn agent_is_busy(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.ui_state.agent.is_busy();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    /// Also what has to follow a command that puts another scene in place.
+    fn run_command(&mut self, cmd: UiCommand) {
+        let replaces_world = matches!(
+            cmd,
+            UiCommand::StopPlay
+                | UiCommand::LoadWorld(_)
+                | UiCommand::ResetShowcase
+                | UiCommand::OpenProject(_)
+                | UiCommand::CreateProject(..)
+                | UiCommand::Rescue(true)
+                | UiCommand::CreateSceneAsset(_)
+        );
+        self.execute_command(cmd);
+        if replaces_world {
+            self.ui_state.history.reset(&self.world);
+        }
+    }
+
     fn is_idle(&self) -> bool {
         cfg!(target_os = "android")
             && !self.game_only
             && !self.world.is_playing
             // A finger that holds the stick or a key says nothing while it lies still.
             && self.editor_fingers.is_empty()
+            && !self.agent_is_busy()
             && !self.ui_state.tablet.keyboard.is_held()
             && self.last_input.elapsed().as_secs_f32() > 2.0
     }
@@ -2187,6 +2277,10 @@ impl GpuApp {
         raw_input.events.extend(self.touch.take_events());
         let clipboard = || copied_text(&mut self.egui_state);
         raw_input.events.extend(self.ui_state.tablet.keyboard.take_events(clipboard));
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.game_only {
+            self.ui_state.agent.take_input(&mut raw_input);
+        }
         let touch = &self.touch;
         #[cfg(feature = "debug_tools")]
         let (debug, perf, captured) = (&mut self.debug, &self.perf, self.mouse_captured || self.screen_holds_mouse);
@@ -2278,8 +2372,18 @@ impl GpuApp {
                 android::copy_text(text);
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.ui_state.agent.saw(full_output.platform_output.accesskit_update.take());
+        // Or the shape of the pointer would bring it back while it is used for looking around.
+        if self.rmb_held && !ad_core::by_touch() {
+            full_output.platform_output.cursor_icon = egui::CursorIcon::None;
+        }
         self.egui_state
             .handle_platform_output(&self.window, full_output.platform_output);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ui_state.agent.wants_to_paste() {
+            self.ui_state.agent.paste(copied_text(&mut self.egui_state));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.ui_state.github.wants_to_paste() {
             self.ui_state.github.paste(copied_text(&mut self.egui_state));
@@ -2445,19 +2549,13 @@ impl GpuApp {
             }
         }
 
-        let replaces_world = matches!(
-            pending_cmd,
-            UiCommand::StopPlay
-                | UiCommand::LoadWorld(_)
-                | UiCommand::ResetShowcase
-                | UiCommand::OpenProject(_)
-                | UiCommand::CreateProject(..)
-                | UiCommand::Rescue(true)
-                | UiCommand::CreateSceneAsset(_)
-        );
-        self.execute_command(pending_cmd);
-        if replaces_world {
-            self.ui_state.history.reset(&self.world);
+        self.run_command(pending_cmd);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // It is taken out, so that its tools can have the whole editor.
+            let mut agent = std::mem::take(&mut self.ui_state.agent);
+            agent.step(self);
+            self.ui_state.agent = agent;
         }
     }
 
@@ -2939,7 +3037,7 @@ impl ApplicationHandler for AppRunner {
             }
             WindowEvent::Resized(size) => app.resize(size.width, size.height),
             WindowEvent::Focused(false) => {
-                app.rmb_held = false;
+                app.set_mouse_look(false);
                 app.input.pressed_keys.clear();
             }
             // Another app of an iPad or another tab: the browser may drop the page there.
@@ -2950,11 +3048,14 @@ impl ApplicationHandler for AppRunner {
                 button: MouseButton::Right,
                 ..
             } => {
-                let editing = app.ui_state.viewport_hovered && !app.game.has_screens();
+                // In play the mouse is the player's already.
+                let editing = app.ui_state.viewport_hovered
+                    && !app.game.has_screens()
+                    && !app.mouse_captured;
                 if state == ElementState::Pressed && editing {
-                    app.rmb_held = true;
+                    app.set_mouse_look(true);
                 } else if state == ElementState::Released {
-                    app.rmb_held = false;
+                    app.set_mouse_look(false);
                 }
                 let down = state == ElementState::Pressed;
                 if !down || (app.game.wants_mouse() && app.ui_state.viewport_hovered) {
@@ -2976,6 +3077,21 @@ impl ApplicationHandler for AppRunner {
                 }
                 if !down || (app.game.wants_mouse() && app.ui_state.viewport_hovered) {
                     app.input.set_key("MOUSE1", down);
+                }
+            }
+            // The wheel over the viewport sets how fast the editor camera flies.
+            WindowEvent::MouseWheel { delta, .. } => {
+                let editing = app.ui_state.viewport_hovered
+                    && !app.game.has_screens()
+                    && !app.game.console.is_open()
+                    && !app.mouse_captured;
+                if editing {
+                    let notches = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        // Touchpads tell pixels, many small ones.
+                        MouseScrollDelta::PixelDelta(moved) => moved.y as f32 / 40.0,
+                    };
+                    app.change_camera_speed(notches);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -3024,6 +3140,7 @@ impl ApplicationHandler for AppRunner {
                 app.fly_cam.yaw_deg -= dx as f32 * 0.18;
                 app.fly_cam.pitch_deg =
                     (app.fly_cam.pitch_deg - dy as f32 * 0.18).clamp(-88.0, 88.0);
+                app.center_cursor();
             }
             if app.screen_holds_mouse {
                 app.game.mouse_motion[0] += dx as f32;

@@ -646,46 +646,25 @@ fn sample_shadow_pcf(world_pos: vec3<f32>, world_normal: vec3<f32>, sun_dir: vec
     let light_space = frame.sun_view_proj[cascade] * vec4<f32>(world_pos + normal_offset, 1.0);
     let proj = light_space.xyz / max(abs(light_space.w), 1e-5);
     let uv = proj.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
-    let bias = (frame.sun_color_bias.w + more_bias) * (1.0 + 1.5 * (1.0 - ndotl)) * (1.0 + 0.5 * f32(cascade));
+    let slant = (1.0 + 1.5 * (1.0 - ndotl)) * (1.0 + 0.5 * f32(cascade));
+    var bias = (frame.sun_color_bias.w + more_bias) * slant;
+    if (!is_classic()) {
+        // The depth of a map spans a couple of hundred metres, so a part of it would lift the
+        // shadow far off what casts it. Taken in metres instead: the setting and one texel.
+        let m = frame.sun_view_proj[cascade];
+        let texel_m = 2.0 / (length(vec3<f32>(m[0].x, m[1].x, m[2].x)) * f32(textureDimensions(shadow_map).x));
+        let depth_per_metre = length(vec3<f32>(m[0].z, m[1].z, m[2].z));
+        bias = (frame.sun_color_bias.w * 8.0 + texel_m) * depth_per_metre * (1.0 + 1.5 * (1.0 - ndotl)) + more_bias * slant;
+    }
     let ref_depth = proj.z - bias;
 
-    let tex_dims = vec2<f32>(textureDimensions(shadow_map));
-    let texel = 1.0 / tex_dims;
-
     var shadow = 0.0;
-    if (!LEAN && frame.classic_params.x > 0.5 && frame.cascade_splits.w > 0.5) {
-        shadow = soft_shadow(uv, cascade, ref_depth);
-    } else if (is_classic()) {
+    if (is_classic() && (LEAN || frame.cascade_splits.w < 0.5)) {
         // Godot's edge is as sharp far from what casts it as beside it, so there is nothing
         // to search for.
         shadow = shadow_3x3(uv, cascade, ref_depth);
     } else {
-        // PCSS: find blockers, then widen the filter with the gap to the receiver.
-        var blockers = 0.0;
-        var blocker_depth = 0.0;
-        for (var i = 0; i < 8; i++) {
-            let angle = f32(i) * 2.39996323;
-            let offset = vec2<f32>(cos(angle), sin(angle)) * texel * (2.0 + f32(i) * 0.7);
-            let sample_uv = clamp(uv + offset, vec2<f32>(0.0), vec2<f32>(1.0));
-            let lit = textureSampleCompareLevel(shadow_map, shadow_sampler, sample_uv, cascade, ref_depth);
-            if (lit < 0.5) {
-                blockers += 1.0;
-                blocker_depth += ref_depth - 0.01;
-            }
-        }
-        var radius = 1.4;
-        if (blockers > 0.5) {
-            let avg = blocker_depth / blockers;
-            radius = clamp(1.2 + (ref_depth - avg) * 48.0, 1.2, 6.5);
-        }
-        var sum = 0.0;
-        for (var y = -2; y <= 2; y++) {
-            for (var x = -2; x <= 2; x++) {
-                let offset = vec2<f32>(f32(x), f32(y)) * texel * radius;
-                sum += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, cascade, ref_depth);
-            }
-        }
-        shadow = sum / 25.0;
+        shadow = soft_shadow(uv, cascade, ref_depth);
     }
 
     let in_bounds = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0) * step(0.0, proj.z) * step(proj.z, 1.0);
@@ -891,42 +870,20 @@ fn contact_shadow(world_pos: vec3<f32>, light_dir: vec3<f32>, pixel: vec2<f32>) 
     if (LEAN || frame.cascade_splits.w < 0.5) {
         return 1.0;
     }
-    if (frame.classic_params.x > 0.5) {
-        // What the shadow maps are too coarse for: the last centimetres under a foot or a stone.
-        for (var i = 0; i < 6; i++) {
-            let clip = frame.view_proj * vec4<f32>(world_pos + light_dir * 0.05 * (f32(i) + 0.4 + 0.6 * turn), 1.0);
-            let uv = clip.xy / max(clip.w, 1e-4) * vec2<f32>(0.5, -0.5) + 0.5;
-            if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
-                break;
-            }
-            let there = metres_away(textureLoad(scene_depth, vec2<i32>(uv * frame.screen_params.xy), 0));
-            let behind = clip.w - there;
-            if (behind > 0.015 + 0.002 * clip.w && behind < 0.25) {
-                return 0.45;
-            }
-        }
-        return 1.0;
-    }
-    var shadow = 1.0;
-    var pos = world_pos;
-    let step = light_dir * 0.045;
-    for (var i = 0; i < 8; i++) {
-        pos += step;
-        let clip = frame.view_proj * vec4<f32>(pos, 1.0);
-        let ndc = clip.xyz / max(abs(clip.w), 1e-5);
-        let uv = ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
-        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+    // What the shadow maps are too coarse for: the last centimetres under a foot or a stone.
+    for (var i = 0; i < 6; i++) {
+        let clip = frame.view_proj * vec4<f32>(world_pos + light_dir * 0.05 * (f32(i) + 0.4 + 0.6 * turn), 1.0);
+        let uv = clip.xy / max(clip.w, 1e-4) * vec2<f32>(0.5, -0.5) + 0.5;
+        if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
             break;
         }
-        let dims = vec2<i32>(textureDimensions(scene_depth));
-        let px = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - vec2<i32>(1));
-        let depth = textureLoad(scene_depth, px, 0);
-        if (depth < 0.9999 && ndc.z > depth + 0.0015 && ndc.z < depth + 0.04) {
-            shadow = 0.25;
-            break;
+        let there = metres_away(textureLoad(scene_depth, vec2<i32>(uv * frame.screen_params.xy), 0));
+        let behind = clip.w - there;
+        if (behind > 0.015 + 0.002 * clip.w && behind < 0.25) {
+            return 0.45;
         }
     }
-    return shadow;
+    return 1.0;
 }
 
 // Where a place is on the screen, how many metres it is behind what is seen there, and whether it

@@ -1323,7 +1323,8 @@ impl AfterDayRenderer {
         let cam_up = (camera.rotation * Vec3::Y).normalize_or_zero();
         let csm_near = camera.near_plane.max(0.05);
         let csm_far = camera.far_plane.min(150.0).max(csm_near + 1.0);
-        let lambda = 0.7_f32;
+        // Near the eye the maps have to be fine, or the edges of shadows show as stairs.
+        let lambda = 0.9_f32;
         let mut splits = [0.0_f32; 3];
         for i in 0..3 {
             let p = (i + 1) as f32 / 3.0;

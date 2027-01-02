@@ -4,6 +4,19 @@ Z projektu powstaje osobny program, który od razu uruchamia grę, bez edytora.
 
 **Do tego potrzebny jest komputer** i kod tego repozytorium. Sam edytor na tablecie nie robi jeszcze gotowych gier: skopiuj folder projektu na komputer.
 
+## Przycisk Build w edytorze
+
+**Build** na górnym pasku otwiera okno z ustawieniami:
+
+- **Platforms:** można zaznaczyć kilka naraz, budują się po kolei.
+- **Game:** nazwa, wersja (`1.0.0`) i ikona (kwadratowy obrazek staje się `icon.png` projektu).
+- **Program:** wersja dla testerów oraz optymalizacja: zwykła, szybsza gra albo mniejszy program (dwie ostatnie budują się dużo dłużej).
+- **Output:** folder wyjściowy (każda platforma ma w nim swój), ZIP, uruchomienie gry po buildzie (Linux).
+- **Web** i **Android signing:** serwer, zablokowanie zawartości, własny keystore. Hasło nie jest zapisywane.
+- Na dole widać, ile miejsca zajmują pozostałości po buildach; **Delete** je usuwa, klucze i gotowe gry zostają.
+
+Ustawienia zapisują się w `.build.json` w projekcie. Edytor przed buildem zapisuje scenę. Jeśli czegoś brakuje na komputerze, okno to wypisze.
+
 ## Przygotowanie
 
 1. Zainstaluj [Rust](https://rustup.rs) i Python z biblioteką Pillow: `pip install pillow`.
@@ -30,6 +43,14 @@ Powstaje folder i ZIP: `MojaGra.exe`, `MojaGra.pak` z całą zawartością gry o
 Na Linuksie potrzebne są jeszcze `g++-mingw-w64-x86-64` i `rustup target add x86_64-pc-windows-gnu`.
 
 Przy pierwszym pakowaniu powstaje klucz w `target/game/key.txt`. Nie publikuj go. Szyfrowanie utrudnia wyjęcie plików z gry, ale nie zatrzyma kogoś, kto umie rozebrać program.
+
+## Linux
+
+Na Linuksie:
+
+```sh
+python tools/package.py ../MojaGra ../MojaGra_linux --linux
+```
 
 ## Android
 

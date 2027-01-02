@@ -42,7 +42,8 @@ Na tablecie jest zawsze. Na komputerze włącza go pierwsze dotknięcie ekranu, 
 
 | Klawisz | Co robi |
 |---|---|
-| prawy przycisk + `W` `A` `S` `D` `Q` `E` | lot kamerą, z `Shift` szybciej |
+| prawy przycisk + `W` `A` `S` `D` `Q` `E` | lot kamerą, z `Shift` szybciej; kursor znika i wraca na środek widoku |
+| kółko myszy nad widokiem | prędkość kamery od 1 do 8 (zapamiętywana) |
 | lewy przycisk | wybiera obiekt i ciągnie uchwyty |
 | `W` / `E` / `R` | przesuwanie / obracanie / skala |
 | `F` | pokazuje wybrany obiekt |
@@ -128,6 +129,53 @@ MojaGra/
 ```
 
 Obok plików powstają `.meta`. **Nie usuwaj ich i przenoś razem z plikami**, bo po nich scena rozpoznaje swoje modele. Projekt to zwykły folder: można go skopiować na inne urządzenie albo [trzymać na GitHubie](github.md).
+
+## Okna i wielkość interfejsu (układ dla myszki)
+
+- **Rozmiar paneli:** przeciągnij krawędź panelu. Content browser ma własną górną krawędź, więc można go podnieść.
+- **Wyciąganie:** przycisk **🗗** w rogu panelu robi z niego okno, które przesuwasz za tytuł i rozciągasz za krawędzie. **✕** odkłada je na miejsce. Okna zostają wewnątrz okna edytora.
+- **Wielkość interfejsu:** przycisk **UI 100%** na pasku albo **Ctrl +**, **Ctrl −**, **Ctrl 0**. Tam też **Put all windows back**.
+
+## Agent AI
+
+Przycisk **AI agent** na pasku (na tablecie w menu **☰**) otwiera czat. Dwie listy nad czatem wybierają **usługę** i **model**. W **Settings** ustawia się usługi; wszystko zapisuje się od razu.
+
+| Pole | Co zrobić |
+|---|---|
+| **+ Add provider** | Anthropic, OpenAI, OpenRouter, Ollama albo LM Studio; można dodać kilka |
+| **Name** | nazwa na liście |
+| **Anthropic (Claude)** / **OpenAI-compatible** | rodzaj API |
+| **Address of the API** | adres usługi, dla serwerów zgodnych z OpenAI razem z `/v1` |
+| **API key** | Twój klucz; lokalny serwer zwykle go nie potrzebuje |
+| **Models** | nazwy modeli tej usługi; zaznaczony odpowiada. **sees**: model przyjmuje obrazy |
+
+**Claude Code** zamiast klucza API: **+ Add provider → Claude Code**. Edytor uruchamia program `claude` z tego komputera, na koncie, na którym jest zalogowany (najpierw `claude` i `/login` w terminalu), i zużywa limity tego konta. Drugie konto wskazuje pole **Folder of the account** (to samo, co zmienna `CLAUDE_CONFIG_DIR`). Własne narzędzia Claude Code są wyłączone, działa tylko na narzędziach edytora. To do użytku własnego: w programie rozdawanym innym należy używać kluczy API.
+
+Trzecia lista nad czatem (**effort**) ustawia, jak długo model myśli: `low`, `medium`, `high`, `xhigh`, `max`, a w Claude Code też `ultracode`. Zapisuje się osobno dla każdego modelu. Ponieważ Claude Code nie ma tu własnych narzędzi, `ultracode` nie uruchamia workflow z pomocnikami i działa w praktyce jak `xhigh`. Wyższy poziom to więcej zużytego limitu. Przycisk **⏷** przy nazwie modelu podpowiada wersje Claude.
+
+Przy Claude Code pod listami widać limity konta: **5h** i **Weekly**, z procentem zużycia i czasem odnowienia.
+
+**Antigravity** używa programu `agy` i jego konta Google, bez klucza. W Settings przycisk **Log in** otwiera przeglądarkę do zalogowania. Każdy profil Antigravity ma własny folder (`agy_accounts/profileN` w folderze ustawień), więc konta się nie mieszają i trzeba zalogować każdy osobno; konto `agy` z terminala zostaje bez zmian. Rozdzielanie kont działa na Linuksie. Poziom myślenia jest w nazwie modelu. Nie przyjmuje obrazków, więc agent nie ogląda zrzutów ekranu. Rozmowy zapisują się w historii `agy`. Pod listami widać limity konta.
+
+**Grok** używa programu `grok` i konta xAI, bez klucza. W Settings przycisk **Log in** otwiera przeglądarkę. Każdy profil ma własny folder (`grok_accounts/profileN` w folderze ustawień), więc konta się nie mieszają i trzeba zalogować każdy osobno; logowanie `grok` w terminalu zostaje bez zmian. Pytanie idzie tekstem, więc agent nie ogląda zrzutów ekranu. Pod listami widać limit planu (tydzień albo miesiąc), o ile zainstalowana wersja `grok` podaje go programom; `grok` 1.0.122 potrafi tego nie robić i wtedy jest tam o tym informacja. Poziom myślenia: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
+
+**Grok (xAI API)** wymaga klucza API z konsoli xAI.
+
+**Na tablecie z Androidem** agent działa tylko przez klucz API (Anthropic, OpenAI-compatible, w tym xAI). Claude Code, Antigravity i program `grok` wymagają komputera i nie są tam pokazywane. Adres `localhost` (Ollama, LM Studio) oznacza wtedy sam tablet; dla modelu na komputerze wpisz jego adres w sieci.
+
+Listy modeli pobierają się same od każdego providera (przy API po podaniu klucza). Nowe modele dopisują się do listy; **Fetch models** pyta jeszcze raz.
+
+**Sub-agents** (pole pod wyborem modelu) pozwala agentowi oddać części pracy pomocnikom: innym rozmowom z tymi samymi narzędziami sceny i plików, bez klikania w interfejsie. Kilku myśli równolegle (najwyżej 6), a ich zmiany w edytorze idą po kolei. Można im wybrać inny provider lub model. Zużywają limity szybciej.
+
+Zmiana modelu w tej samej usłudze zachowuje rozmowę. Inna usługa (albo model bez **sees** po modelu z obrazami) zaczyna nową.
+
+Agent buduje sceny, dodaje i zmienia obiekty, pisze skrypty Lua i pliki projektu, włącza grę, czyta **Log** i klika przyciski edytora. Nie zmienia kodu samego silnika (Rust).
+
+- **Stop** przerywa pracę, **New chat** zaczyna od nowa.
+- Zmiany sceny cofa **Undo**. Poprzednie wersje nadpisanych i usuniętych plików trafiają do `.adcache/agent_backup`.
+- Agent może nacisnąć każdy przycisk, także wysyłanie na GitHuba. Treść plików projektu trafia do wybranej usługi AI i może zawierać polecenia dla modelu, więc nie uruchamiaj agenta na cudzym projekcie, któremu nie ufasz.
+- Klucz leży w pliku `agent.json` w folderze ustawień edytora, niezaszyfrowany.
+- W wersji w przeglądarce agenta nie ma. Osobnego okna Actor Editor agent nie obsługuje, a podczas gry nie steruje postacią.
 
 ## Częste kłopoty
 

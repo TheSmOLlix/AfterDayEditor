@@ -49,7 +49,9 @@ pub struct Tablet {
 
 /// Makes everything big enough for a finger, or small again for a mouse.
 pub fn dress(ctx: &egui::Context, touch: bool, scale: f32) {
-    ctx.set_zoom_factor(if touch { scale } else { 1.0 });
+    ctx.set_zoom_factor(scale);
+    // Ctrl + and - change the setting, which is remembered, instead of egui's own zoom.
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
     let mut style = egui::Style::default();
     if touch {
         let space = &mut style.spacing;
@@ -335,6 +337,7 @@ fn draw_menu(ui: &mut egui::Ui, ui_state: &mut EditorUiState, cmd: &mut UiComman
     if ui_state.alone.is_none() {
         item(ui, "Projects", UiCommand::ShowProjectManager);
         crate::ui::github_button(ui, ui_state);
+        crate::ui::agent_button(ui, ui_state);
         let scene = std::path::PathBuf::from(&ui_state.world_file_path);
         item(ui, "Load the saved scene again", UiCommand::LoadWorld(scene));
         if ui_state.project_has_menu {

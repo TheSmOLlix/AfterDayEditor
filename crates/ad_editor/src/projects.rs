@@ -172,9 +172,18 @@ fn draw_content(ui: &mut egui::Ui, ui_state: &mut EditorUiState, cmd: &mut UiCom
     for path in projects {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let picture = ui_state.icons.project(ui.ctx(), &path).unwrap_or(ui_state.icons.engine(ui.ctx()));
-        let row = egui::Button::image_and_text((picture, egui::Vec2::splat(36.0)), name);
-        let row = row.shortcut_text(egui::RichText::new(path.display().to_string()).small());
-        let row = row.min_size(egui::vec2(ui.available_width(), 52.0)).truncate();
+        // The name over the path: side by side, a long path left no room for the name.
+        let mut text = egui::text::LayoutJob::default();
+        let style = ui.style();
+        let line = |font: egui::TextStyle, color| egui::TextFormat::simple(font.resolve(style), color);
+        text.append(&name, 0.0, line(egui::TextStyle::Button, style.visuals.strong_text_color()));
+        text.append(
+            &format!("\n{}", path.display()),
+            0.0,
+            line(egui::TextStyle::Small, style.visuals.weak_text_color()),
+        );
+        let row = egui::Button::image_and_text((picture, egui::Vec2::splat(36.0)), text);
+        let row = row.min_size(egui::vec2(ui.available_width(), 52.0)).wrap();
         if ui.add(row).clicked() {
             *cmd = UiCommand::OpenProject(path);
         }

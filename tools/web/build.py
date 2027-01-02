@@ -27,7 +27,7 @@ from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, os.path.join(ENGINE, "tools"))
-from package import features, files_of  # the same files as in the game for computers
+from package import features, files_of, host_env, title  # the same files as in the game for computers
 
 TARGET = "wasm32-unknown-unknown"
 BUILD = os.path.join(ENGINE, "target", "web")
@@ -71,14 +71,14 @@ def main():
     if arguments.locked and not server.startswith(("https://", "http://localhost")):
         sys.exit("--locked needs --server https://...: the key must not travel unencrypted")
     with open(os.path.join(project, "afterday.project"), encoding="utf-8") as file:
-        name = file.read().strip()
+        name = title(file.read().strip())
     page = os.path.join(BUILD, "page")
     shutil.rmtree(page, ignore_errors=True)
     os.makedirs(page)
     run("wasm-bindgen", program(arguments.debug), "--target", "web", "--no-typescript", "--out-dir", page, "--out-name", "game")
     key = secrets.token_hex(32) if arguments.locked else None
     run("cargo", "run", "--release", "-p", "ad_editor", "--", "--pack", project, os.path.join(page, "game.pak"),
-        cwd=ENGINE, input="\n".join(files_of(project, arguments.debug)).encode(), env=dict(os.environ, PACK_KEY=key) if key else None)
+        cwd=ENGINE, input="\n".join(files_of(project, arguments.debug)).encode(), env=host_env(PACK_KEY=key) if key else host_env())
 
     sizes, digest = {}, hashlib.sha256()
     for file in ("game_bg.wasm", "game.pak"):

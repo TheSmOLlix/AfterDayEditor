@@ -12,6 +12,8 @@ use ad_world::{
     TonemapMode, World, WorldHistory,
 };
 
+use crate::dock;
+use crate::settings::{Settings, SCALES};
 use crate::browse::{kind_icon, Browser, Purpose};
 use crate::game::Game;
 use crate::gestures::Hand;
@@ -20,7 +22,6 @@ use crate::icons::IconTextures;
 use crate::projects::{self, Template};
 use crate::script_help;
 use crate::script_window::ScriptWindow;
-use crate::settings::Settings;
 use crate::tablet::{self, Tablet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,12 @@ pub struct EditorUiState {
     pub script: Option<ScriptWindow>,
     #[cfg(not(target_arch = "wasm32"))]
     pub github: crate::github::GitHub,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agent: crate::agent::Agent,
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub builder: crate::builder::Builder,
+    /// Where the 3D view was drawn the last time.
+    pub viewport_rect: Option<egui::Rect>,
     /// Waits for a yes.
     pub asset_to_delete: Option<PathBuf>,
     pub material_graph_asset: Option<MaterialAsset>,
@@ -108,6 +115,11 @@ impl Default for EditorUiState {
             script: None,
             #[cfg(not(target_arch = "wasm32"))]
             github: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent: Default::default(),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            builder: Default::default(),
+            viewport_rect: None,
             asset_to_delete: None,
             material_graph_asset: None,
             material_graph_path: None,
@@ -280,9 +292,12 @@ pub fn draw_editor_ui(
     let mut cmd = UiCommand::None;
 
     let fingers = ui_state.settings.touch;
+    scale_keys(ui.ctx(), &mut ui_state.settings);
     if fingers && ui_state.settings.keyboard {
         ui_state.tablet.keyboard.show(ui);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    ui_state.agent.draw(ui, &mut ui_state.settings);
     if ui_state.project_manager_open {
         projects::draw(ui, ui_state, &mut cmd);
         draw_browser(ui.ctx(), ui_state, &mut cmd);
@@ -348,6 +363,15 @@ pub fn draw_editor_ui(
                 cmd = UiCommand::ShowProjectManager;
             }
             github_button(ui, ui_state);
+            agent_button(ui, ui_state);
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            if ui
+                .selectable_label(ui_state.builder.open, "Build")
+                .on_hover_text("Make the game: Windows, Linux, web or Android")
+                .clicked()
+            {
+                ui_state.builder.open = !ui_state.builder.open;
+            }
             ui.separator();
 
             if !world.is_playing {
@@ -435,6 +459,7 @@ pub fn draw_editor_ui(
             }
 
             ui.separator();
+            scale_menu(ui, &mut ui_state.settings);
             ui.checkbox(
                 &mut ui_state.use_gameplay_camera_in_play,
                 "Use CameraActor in Play",
@@ -449,61 +474,37 @@ pub fn draw_editor_ui(
                 ui.label(format!("Frame {:.2} ms", ui_state.profile_ms));
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(format!(
-                    "{:.0} FPS ({:.2} ms) | Actors: {} | Drawn: {} | Culled: {} | LOD: {}/{}/{}",
-                    ui_state.fps,
-                    ui_state.frame_ms,
-                    world.actors.len(),
-                    ui_state.drawn_instances,
-                    ui_state.culled_instances,
-                    ui_state.lod_counts[0],
-                    ui_state.lod_counts[1],
-                    ui_state.lod_counts[2]
-                ));
-            });
+            let stats = format!(
+                "{:.0} FPS ({:.2} ms) | Actors: {} | Drawn: {} | Culled: {} | LOD: {}/{}/{}",
+                ui_state.fps,
+                ui_state.frame_ms,
+                world.actors.len(),
+                ui_state.drawn_instances,
+                ui_state.culled_instances,
+                ui_state.lod_counts[0],
+                ui_state.lod_counts[1],
+                ui_state.lod_counts[2]
+            );
+            // At the right end while there is room; a narrow window gives them a row of their own,
+            // so that they are not written over the buttons.
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let width = ui
+                .painter()
+                .layout_no_wrap(stats.clone(), font, ui.visuals().text_color())
+                .size()
+                .x;
+            if width + ui.spacing().item_spacing.x <= ui.available_size_before_wrap().x {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(stats);
+                });
+            } else {
+                ui.end_row();
+                ui.label(stats);
+            }
         });
     });
 
-    // 2. Left Panel: World Outliner + Content Browser
-    egui::Panel::left("world_outliner")
-        .default_size(250.0)
-        .resizable(true)
-        .show(ui, |ui| {
-            ui.heading("World Outliner");
-            let available_height = ui.available_height();
-            let content_browser_height =
-                available_height.min((available_height * 0.38).clamp(120.0, 260.0));
-            let outliner_height = (available_height - content_browser_height - 12.0).max(0.0);
-
-            ui.allocate_ui(egui::vec2(ui.available_width(), outliner_height), |ui| {
-                draw_outliner(ui, world, ui_state, &mut cmd);
-            });
-
-            ui.separator();
-            draw_content_browser(ui, ui_state, content_browser_height, &mut cmd);
-        });
-
-    // 3. Right Panel: Details & World Environment / Shaders
-    egui::Panel::right("details_inspector")
-        .default_size(340.0)
-        .resizable(true)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut ui_state.inspector_tab, InspectorTab::Details, "Details");
-                ui.selectable_value(&mut ui_state.inspector_tab, InspectorTab::WorldEnvironment, "World & Shaders");
-            });
-            ui.separator();
-            draw_inspector(ui, world, ui_state);
-        });
-
-    // 4. Bottom Panel: Output Log
-    egui::Panel::bottom("output_log")
-        .default_size(135.0)
-        .resizable(true)
-        .show(ui, |ui| {
-            draw_log(ui, log);
-        });
+    draw_panels(ui, world, ui_state, log, &mut cmd);
 
     // 5. Center Panel: Live 3D Viewport (must be declared last in egui)
     egui::CentralPanel::default().show(ui, |ui| {
@@ -535,6 +536,148 @@ pub fn draw_editor_ui(
     cmd
 }
 
+/// Bigger, smaller and back to normal.
+fn set_scale(settings: &mut Settings, scale: f32) {
+    let scale = (scale * 10.0).round() / 10.0;
+    settings.scale = scale.clamp(*SCALES.start(), *SCALES.end());
+    settings.save();
+}
+
+fn scale_keys(ctx: &egui::Context, settings: &mut Settings) {
+    let pressed = |key| ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, key));
+    if pressed(egui::Key::Plus) | pressed(egui::Key::Equals) {
+        set_scale(settings, settings.scale + 0.1);
+    } else if pressed(egui::Key::Minus) {
+        set_scale(settings, settings.scale - 0.1);
+    } else if pressed(egui::Key::Num0) {
+        set_scale(settings, 1.0);
+    }
+}
+
+/// The size of the interface and the way back for pulled out panels.
+fn scale_menu(ui: &mut egui::Ui, settings: &mut Settings) {
+    let label = format!("UI {:.0}%", settings.scale * 100.0);
+    lasting_menu(ui, &label, false, |ui| {
+        ui.horizontal(|ui| {
+            if ui.button("−").on_hover_text("Ctrl -").clicked() {
+                set_scale(settings, settings.scale - 0.1);
+            }
+            ui.label(format!("{:.0}%", settings.scale * 100.0));
+            if ui.button("+").on_hover_text("Ctrl +").clicked() {
+                set_scale(settings, settings.scale + 0.1);
+            }
+        });
+        for percent in [80, 100, 125, 150, 175] {
+            if ui.button(format!("{percent}%")).clicked() {
+                // Not through set_scale: a quarter is not a whole tenth.
+                settings.scale = percent as f32 / 100.0;
+                settings.save();
+            }
+        }
+        ui.separator();
+        let any = !settings.floating.is_empty();
+        if ui.add_enabled(any, egui::Button::new("Put all windows back")).clicked() {
+            settings.floating.clear();
+            settings.save();
+        }
+    });
+}
+
+/// The list of the scene, the content browser, the details and the log: each at its edge of the
+/// screen, or in a window.
+fn draw_panels(
+    ui: &mut egui::Ui,
+    world: &mut World,
+    ui_state: &mut EditorUiState,
+    log: &mut EngineLog,
+    cmd: &mut UiCommand,
+) {
+    let before = ui_state.settings.floating.clone();
+    let mut floating = before.clone();
+    let outliner = !before.contains(dock::OUTLINER);
+    let content = !before.contains(dock::CONTENT);
+
+    if outliner || content {
+        egui::Panel::left("world_outliner").default_size(250.0).resizable(true).show(ui, |ui| {
+            if !outliner {
+                dock::docked(ui, dock::CONTENT, &mut floating, |ui| {
+                    draw_content_browser(ui, ui_state, ui.available_height(), cmd);
+                });
+                return;
+            }
+            if content {
+                let room = ui.available_height();
+                // Its upper edge is dragged to make it higher.
+                egui::Panel::bottom("content_browser")
+                    .resizable(true)
+                    .default_size((room * 0.38).clamp(120.0, 320.0))
+                    .size_range(90.0..=(room - 90.0).max(90.0))
+                    .show(ui, |ui| {
+                        dock::docked(ui, dock::CONTENT, &mut floating, |ui| {
+                            draw_content_browser(ui, ui_state, ui.available_height(), cmd);
+                        });
+                    });
+            }
+            dock::docked(ui, dock::OUTLINER, &mut floating, |ui| {
+                ui.heading("World Outliner");
+                draw_outliner(ui, world, ui_state, cmd);
+            });
+        });
+    }
+
+    if !before.contains(dock::DETAILS) {
+        egui::Panel::right("details_inspector").default_size(340.0).resizable(true).show(ui, |ui| {
+            dock::docked(ui, dock::DETAILS, &mut floating, |ui| draw_details(ui, world, ui_state));
+        });
+    }
+
+    if !before.contains(dock::LOG) {
+        egui::Panel::bottom("output_log").default_size(135.0).resizable(true).show(ui, |ui| {
+            dock::docked(ui, dock::LOG, &mut floating, |ui| draw_log(ui, log));
+        });
+    }
+
+    let ctx = ui.ctx().clone();
+    let settings = &mut ui_state.settings;
+    if floating != before {
+        settings.floating = floating;
+        settings.save();
+    }
+    let open = settings.floating.clone();
+    // Closing a window changes the settings, which the panels read from too.
+    let mut settings = ui_state.settings.clone();
+    if open.contains(dock::OUTLINER) {
+        dock::window(&ctx, &mut settings, dock::OUTLINER, "World Outliner", [20.0, 90.0, 260.0, 360.0], |ui| {
+            draw_outliner(ui, world, ui_state, cmd);
+        });
+    }
+    if open.contains(dock::CONTENT) {
+        dock::window(&ctx, &mut settings, dock::CONTENT, "Content Browser", [300.0, 90.0, 340.0, 400.0], |ui| {
+            draw_content_browser(ui, ui_state, ui.available_height(), cmd);
+        });
+    }
+    if open.contains(dock::DETAILS) {
+        dock::window(&ctx, &mut settings, dock::DETAILS, "Details", [660.0, 90.0, 360.0, 500.0], |ui| {
+            draw_details(ui, world, ui_state);
+        });
+    }
+    if open.contains(dock::LOG) {
+        dock::window(&ctx, &mut settings, dock::LOG, "Output Log", [320.0, 500.0, 600.0, 200.0], |ui| {
+            draw_log(ui, log);
+        });
+    }
+    ui_state.settings.floating = settings.floating;
+}
+
+fn draw_details(ui: &mut egui::Ui, world: &mut World, ui_state: &mut EditorUiState) {
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut ui_state.inspector_tab, InspectorTab::Details, "Details");
+        ui.selectable_value(&mut ui_state.inspector_tab, InspectorTab::WorldEnvironment, "World & Shaders");
+    });
+    ui.separator();
+    draw_inspector(ui, world, ui_state);
+}
+
 /// The windows over the editor, the same for mouse and fingers.
 fn draw_windows(
     ctx: &egui::Context,
@@ -550,6 +693,10 @@ fn draw_windows(
     draw_material_graph_window(ctx, room, ui_state, cmd);
     draw_browser(ctx, ui_state, cmd);
     draw_github(ctx, ui_state, cmd);
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    if ui_state.builder.draw(ctx, &ui_state.active_project_path) {
+        *cmd = save_command(ui_state);
+    }
     if let Some(window) = &mut ui_state.script {
         if !window.draw(ctx, room, log) {
             ui_state.script = None;
@@ -607,6 +754,17 @@ pub fn github_button(ui: &mut egui::Ui, ui_state: &mut EditorUiState) {
             ui_state.github.show();
             ui.close();
         }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (ui, ui_state);
+}
+
+/// Opens or closes the chat with the AI.
+pub fn agent_button(ui: &mut egui::Ui, ui_state: &mut EditorUiState) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if ui.selectable_label(ui_state.agent.open, "AI agent").clicked() {
+        ui_state.agent.open = !ui_state.agent.open;
+        ui.close();
     }
     #[cfg(target_arch = "wasm32")]
     let _ = (ui, ui_state);
@@ -863,6 +1021,19 @@ pub fn show_viewport(ui: &mut egui::Ui, ui_state: &mut EditorUiState) -> Option<
     let picture = egui::load::SizedTexture::new(ui_state.viewport_texture_id?, size);
     let response = ui.add(egui::Image::new(picture).sense(egui::Sense::click_and_drag()));
     ui_state.viewport_hovered = response.hovered();
+    ui_state.viewport_rect = Some(response.rect);
+    if !ad_core::by_touch() {
+        let painter = ui.painter_at(response.rect);
+        let text = painter.layout_no_wrap(
+            format!("Camera speed {:.1}  (wheel)", ui_state.settings.camera_speed),
+            egui::FontId::proportional(13.0),
+            egui::Color32::WHITE,
+        );
+        let at = response.rect.right_top() + egui::vec2(-text.size().x - 14.0, 10.0);
+        let back = egui::Rect::from_min_size(at, text.size()).expand(5.0);
+        painter.rect_filled(back, 4.0, egui::Color32::from_black_alpha(130));
+        painter.galley(at, text, egui::Color32::WHITE);
+    }
     Some(response)
 }
 

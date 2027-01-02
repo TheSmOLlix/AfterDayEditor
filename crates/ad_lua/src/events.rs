@@ -426,12 +426,10 @@ pub(crate) fn add_world(lua: &Lua, world: &Table, bridge: &HostBridge) -> mlua::
     let spawn = move |_: &Lua, (file, x, y, z, name): (String, f32, f32, f32, Option<String>)| {
         b.with_state(|st| {
             if !st.events.prefabs.contains_key(&file) {
-                let path = file.trim_start_matches(['/', '\\']);
-                if path.contains("..") {
-                    return Err(mlua::Error::runtime("only actors of the project can be spawned"));
-                }
                 let root = st.project_root.as_ref().ok_or_else(|| mlua::Error::runtime("no project is open"))?;
-                let prefab = ad_world::prefab::Prefab::load(&root.join(path))
+                let path = ad_core::files::within(root, &file)
+                    .ok_or_else(|| mlua::Error::runtime("only actors of the project can be spawned"))?;
+                let prefab = ad_world::prefab::Prefab::load(&path)
                     .map_err(|why| mlua::Error::runtime(format!("cannot spawn {file}: {why}")))?;
                 st.events.prefabs.insert(file.clone(), prefab.actor);
             }

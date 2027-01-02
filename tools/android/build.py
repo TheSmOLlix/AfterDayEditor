@@ -26,7 +26,7 @@ from PIL import Image
 
 ENGINE = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 sys.path.insert(0, os.path.join(ENGINE, "tools"))
-from package import features, files_of, licenses, no_paths  # the same files as in the game for computers
+from package import features, files_of, host_env, licenses, no_paths, title  # the same files as in the game for computers
 
 TARGET = "aarch64-linux-android"
 BUILD = os.path.join(ENGINE, "target", "android")
@@ -105,7 +105,7 @@ def compiled_scripts(project, aot, clang, ar):
 
 def pack(project, archive, debug):
     run("cargo", "run", "--release", "-p", "ad_editor", "--", "--pack", project, archive,
-        cwd=ENGINE, input="\n".join(files_of(project, debug)).encode())
+        cwd=ENGINE, input="\n".join(files_of(project, debug)).encode(), env=host_env())
 
 
 def keystore():
@@ -134,7 +134,7 @@ def main():
         return
     project = os.path.abspath(arguments[0])
     with open(os.path.join(project, "afterday.project"), encoding="utf-8") as file:
-        name = file.read().strip()
+        name = title(file.read().strip())
     package = "dev.afterday." + "".join(c for c in name.lower() if c.isascii() and c.isalnum())
     if debug:
         name, package = name + " Debug", package + ".debug"

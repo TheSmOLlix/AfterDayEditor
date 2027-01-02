@@ -1,0 +1,78 @@
+# Builds the editor and runs it on a real Windows with DirectX 12: with a project open, and playing
+# a game that keeps changing VSync. Pictures of it are kept for three days.
+name: try on windows
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/trial/**', '.github/try*', .github/workflows/windows.yml, 'crates/**', 'assets/**', Cargo.lock]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows
+  cancel-in-progress: true
+
+env:
+  RUST: 1.100.1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target/editor/x86_64-pc-windows-gnu/release/build
+          key: try-${{ env.RUST }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'tools/*.py') }}
+          restore-keys: try-${{ env.RUST }}-
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends g++-mingw-w64-x86-64
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnu
+          rustup default "$RUST"
+          cargo fetch --locked
+      - name: Build
+        run: python3 tools/editor.py windows "$RUNNER_TEMP/editor.zip"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: editor
+          path: ${{ runner.temp }}/editor.zip
+          retention-days: 1
+      - name: Keep only the libraries, the engine itself is always built anew
+        run: rm -rf target/editor/x86_64-pc-windows-gnu/release/build/ad_*
+
+  run:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        how: [edit, play]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: editor
+      - name: Run
+        run: |
+          pip install -q pillow
+          unzip -q editor.zip
+          python .github/try_windows.py AfterDayEditor/AfterDayEditor.exe pictures .github/trial ${{ matrix.how == 'play' && '--play' || '' }}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: pictures-${{ matrix.how }}
+          path: pictures
+          retention-days: 3

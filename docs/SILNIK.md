@@ -32,6 +32,8 @@ Shadery są w `assets/shaders/` i wchodzą do programu:
 
 Telefony i przeglądarki dostają lżejszy sposób rysowania. Na komputerze włącza go `--mobile-renderer`.
 
+Skrypt sceny albo ekranu, który nie wraca (pętla, także schowana w `pcall` albo w korutynie), jest zatrzymywany po kilku milionach instrukcji Lua. Scena woła go znowu dopiero po zmianie pliku albo tekstu. Ekran zostawia na wierzchu powód i nie woła `Draw`, dopóki plik się nie zmieni. Kod maszynowy z `tools/aot` tego licznika nie przechodzi (`crates/ad_lua/src/fuel.rs`).
+
 ## Uruchamianie
 
 ```sh

@@ -310,6 +310,8 @@ pub struct GameScreen {
     read: Option<SystemTime>,
     script: Option<Table>,
     error: Option<String>,
+    /// Draw crossed the instruction limit. Quiet until the file changes.
+    halted: bool,
     time: f32,
     /// The last answer of `DebugTools`.
     #[cfg(feature = "debug_tools")]
@@ -351,9 +353,16 @@ impl GameScreen {
 
     fn read_tools(&mut self) -> mlua::Result<Vec<Tool>> {
         self.tools = None;
-        let Some(script) = &self.script else { return Ok(Vec::new()) };
-        let Some(ask) = script.get::<Option<Function>>("DebugTools")? else { return Ok(Vec::new()) };
-        let list: Table = ask.call(())?;
+        if self.halted {
+            return Err(mlua::Error::runtime(crate::fuel::STOPPED));
+        }
+        let ask = {
+            let Some(script) = &self.script else { return Ok(Vec::new()) };
+            script.get::<Option<Function>>("DebugTools")?
+        };
+        let Some(ask) = ask else { return Ok(Vec::new()) };
+        crate::fuel::refill(&self.lua);
+        let list: Table = self.leave(ask.call(()))?;
         let mut tools = Vec::new();
         for entry in list.sequence_values::<Table>() {
             let entry = entry?;
@@ -379,8 +388,13 @@ impl GameScreen {
 
     /// Part of a frame, so that the tools may do all that a script may.
     fn run_used(&mut self, log: &mut EngineLog) {
-        let Some(list) = &self.tools else { return };
+        if self.halted {
+            self.used.clear();
+            return;
+        }
+        let Some(list) = self.tools.clone() else { return };
         for (index, value) in std::mem::take(&mut self.used) {
+            crate::fuel::refill(&self.lua);
             let outcome = list.get::<Table>(index + 1).and_then(|entry| {
                 let run: Function = entry.get("run")?;
                 match entry.get::<Option<bool>>("on")? {
@@ -388,8 +402,11 @@ impl GameScreen {
                     None => run.call::<()>(value),
                 }
             });
-            if let Err(error) = outcome {
+            if let Err(error) = self.leave(outcome) {
                 log.error("Debug", error.to_string());
+            }
+            if self.halted {
+                break;
             }
         }
     }
@@ -417,6 +434,7 @@ impl GameScreen {
             project_root,
         })));
         let lua = Lua::new();
+        crate::fuel::install(&lua)?;
         register(&lua, &shared)?;
         crate::net::install(&lua, &crate::NetHub::default())?;
         Ok(Self {
@@ -427,6 +445,7 @@ impl GameScreen {
             read: None,
             script: None,
             error: None,
+            halted: false,
             time: 0.0,
             #[cfg(feature = "debug_tools")]
             tools: None,
@@ -464,22 +483,14 @@ impl GameScreen {
     /// Calls the script's `Hiding()` when the player goes to another app. The system may end the
     /// game there without a word, so what must not be lost is kept now.
     pub fn hiding(&mut self, log: &mut EngineLog) {
-        let Some(script) = &self.script else { return };
-        let outcome = script
-            .get::<Option<mlua::Function>>("Hiding")
-            .and_then(|f| f.map_or(Ok(()), |f| f.call::<()>(())));
-        if let Err(error) = outcome {
+        if let Err(error) = self.call_named("Hiding") {
             log.error("Menu", error.to_string());
         }
     }
 
     /// Calls the script's `Closing()` before the game ends.
     pub fn closing(&mut self, log: &mut EngineLog) {
-        let Some(script) = &self.script else { return };
-        let outcome = script
-            .get::<Option<mlua::Function>>("Closing")
-            .and_then(|f| f.map_or(Ok(()), |f| f.call::<()>(())));
-        if let Err(error) = outcome {
+        if let Err(error) = self.call_named("Closing") {
             log.error("Menu", error.to_string());
         }
         if let Ok(mut state) = self.shared.lock() {
@@ -544,6 +555,7 @@ impl GameScreen {
         let source = files::read_to_string(&self.file).map_err(mlua::Error::external)?;
         self.read = Some(changed);
         self.script = None;
+        self.halted = false;
         let script = self.lua.create_table()?;
         let outer = self.lua.create_table()?;
         outer.set("__index", screen_sandbox(&self.lua)?)?;
@@ -556,19 +568,48 @@ impl GameScreen {
             .set_environment(script.clone())
             .into_function()?;
         crate::aot::bind(&self.lua, &source, &chunk)?;
-        chunk.call::<()>(())?;
+        crate::fuel::refill(&self.lua);
+        self.leave(chunk.call::<()>(()))?;
         self.script = Some(script);
         Ok(())
     }
 
-    fn draw(&self, info: &GameInfo, dt: f32) -> mlua::Result<()> {
-        let Some(script) = &self.script else {
-            // The error was reported when the file was read.
-            return match &self.error {
-                Some(error) => Err(mlua::Error::runtime(error)),
-                None => Ok(()),
-            };
+    /// `Hiding` and `Closing`. A halted script is left alone.
+    fn call_named(&mut self, name: &str) -> mlua::Result<()> {
+        if self.halted {
+            return Ok(());
+        }
+        let fun = {
+            let Some(script) = &self.script else { return Ok(()) };
+            script.get::<Option<mlua::Function>>(name)?
         };
+        let Some(fun) = fun else { return Ok(()) };
+        crate::fuel::refill(&self.lua);
+        self.leave(fun.call::<()>(()))
+    }
+
+    fn leave<T>(&mut self, result: mlua::Result<T>) -> mlua::Result<T> {
+        let result = crate::fuel::accounted(&self.lua, result);
+        if crate::fuel::too_long(&self.lua) {
+            self.halted = true;
+        }
+        result
+    }
+
+    fn draw(&mut self, info: &GameInfo, dt: f32) -> mlua::Result<()> {
+        let function = {
+            let Some(script) = &self.script else {
+                // The error was reported when the file was read.
+                return match &self.error {
+                    Some(error) => Err(mlua::Error::runtime(error)),
+                    None => Ok(()),
+                };
+            };
+            script.get::<Function>("Draw")?
+        };
+        if self.halted {
+            return Err(mlua::Error::runtime(crate::fuel::STOPPED));
+        }
         let globals = self.lua.globals();
         let screen: Table = globals.get("Screen")?;
         {
@@ -654,7 +695,8 @@ impl GameScreen {
         }
         game.set("players", players)?;
 
-        script.get::<Function>("Draw")?.call(dt)
+        crate::fuel::refill(&self.lua);
+        self.leave(function.call::<()>(dt))
     }
 }
 
@@ -1484,6 +1526,25 @@ mod tests {
         let frame = screen.run(ScreenInput::default(), &info, 0.1, &mut log);
         assert_eq!(frame.draws, []);
         assert_eq!(log.entries.last().unwrap().message, "ok  true");
+        let _ = std::fs::remove_file(&screen.file);
+    }
+
+    #[test]
+    fn a_draw_that_never_returns_is_shown_once() {
+        let mut screen = screen(
+            "spin",
+            "function Draw(dt) pcall(function() while true do end end) end",
+        );
+        let mut log = EngineLog::default();
+        let info = GameInfo::default();
+        let frame = screen.run(ScreenInput::default(), &info, 0.1, &mut log);
+        assert!(log.entries.iter().any(|e| e.message.contains("ran for too long")), "{:?}", log.entries);
+        assert!(matches!(&frame.draws[0], Draw::Text(t) if t.text.contains("ran for too long")));
+        let started = std::time::Instant::now();
+        let again = screen.run(ScreenInput::default(), &info, 0.1, &mut log);
+        assert!(started.elapsed() < std::time::Duration::from_millis(50), "{:?}", started.elapsed());
+        assert_eq!(log.entries.len(), 1, "{:?}", log.entries);
+        assert!(matches!(&again.draws[0], Draw::Text(t) if t.text.contains("ran for too long")));
         let _ = std::fs::remove_file(&screen.file);
     }
 }

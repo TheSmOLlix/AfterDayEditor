@@ -1,5 +1,6 @@
 mod aot;
 mod events;
+mod fuel;
 pub mod net;
 pub mod screen;
 mod sweep;
@@ -1157,6 +1158,7 @@ impl LuaRuntime {
 
     pub fn new() -> anyhow::Result<Self> {
         let lua = Lua::new();
+        fuel::install(&lua)?;
         let bridge = HostBridge(Arc::new(Mutex::new(HostState::default())));
         bridge.with_state(|st| st.speed = 1.0);
         lua.set_app_data(bridge.clone());
@@ -2515,7 +2517,9 @@ impl LuaRuntime {
                         };
                         let me = script.me.clone();
                         if self.enter(key) {
-                            self.finish(key, "a timer or movement", run.call::<()>(me));
+                            fuel::refill(&self.lua);
+                            let result = fuel::accounted(&self.lua, run.call::<()>(me));
+                            self.finish(key, "a timer or movement", result);
                         }
                     }
                     Call::Named(actor, name, other) => {
@@ -2563,11 +2567,12 @@ impl LuaRuntime {
         };
         let me = script.me.clone();
         if self.enter(key) {
+            fuel::refill(&self.lua);
             let result = args.into_lua_multi(&self.lua).and_then(|mut args| {
                 args.push_front(mlua::Value::UserData(me));
                 function.call::<()>(args)
             });
-            self.finish(key, name, result);
+            self.finish(key, name, fuel::accounted(&self.lua, result));
         }
     }
 
@@ -2633,11 +2638,9 @@ impl LuaRuntime {
         meta.set("__index", sandbox)?;
         env.set_metatable(Some(meta))?;
 
-        self.lua
-            .load(source)
-            .set_name(label)
-            .set_environment(env.clone())
-            .exec()?;
+        fuel::refill(&self.lua);
+        let ran = self.lua.load(source).set_name(label).set_environment(env.clone()).exec();
+        fuel::accounted(&self.lua, ran)?;
 
         Ok(env)
     }
@@ -3105,5 +3108,74 @@ mod tests {
 
         runtime.reset(&mut world, &mut log);
         assert!(log.entries.iter().any(|e| e.message == "bye"));
+    }
+
+    fn actor_with(name: &str, source: &str) -> Actor {
+        let mut actor = Actor::new(name, "AActor");
+        actor.add_component(
+            "Script",
+            ComponentKind::LuaScript(LuaScriptComponent {
+                source: source.into(),
+                ..Default::default()
+            }),
+        );
+        actor
+    }
+
+    #[test]
+    fn a_long_loop_and_a_coroutine_still_finish() {
+        let mut world = World::new("FuelOk");
+        world.spawn_actor(actor_with(
+            "Loop",
+            r#"function Tick(self)
+                local n = 0
+                for i = 1, 200000 do n = n + 1 end
+                Engine.log(tostring(n))
+            end"#,
+        ));
+        world.spawn_actor(actor_with(
+            "Wrap",
+            r#"function Tick(self)
+                local co = coroutine.wrap(function()
+                    coroutine.yield("y")
+                    return "z"
+                end)
+                Engine.log(co() .. co())
+            end"#,
+        ));
+        let mut runtime = LuaRuntime::new().unwrap();
+        let mut log = EngineLog::default();
+        runtime.step_world(&mut world, &InputState::default(), &mut log, 0.1);
+        let messages: Vec<_> = log.entries.iter().map(|e| e.message.as_str()).collect();
+        assert!(messages.contains(&"200000"), "{messages:?}");
+        assert!(messages.contains(&"yz"), "{messages:?}");
+    }
+
+    #[test]
+    fn a_script_that_never_returns_is_stopped() {
+        let mut world = World::new("FuelStop");
+        world.spawn_actor(actor_with("Loop", "function Tick(self) while true do end end"));
+        world.spawn_actor(actor_with(
+            "Caught",
+            "function Tick(self) pcall(function() while true do end end) end",
+        ));
+        world.spawn_actor(actor_with(
+            "Thread",
+            "function Tick(self) pcall(function() coroutine.wrap(function() while true do end end)() end) end",
+        ));
+        world.spawn_actor(actor_with("Fine", "function Tick(self) Engine.log('alive') end"));
+        let mut runtime = LuaRuntime::new().unwrap();
+        let mut log = EngineLog::default();
+        let input = InputState::default();
+        runtime.step_world(&mut world, &input, &mut log, 0.1);
+        let stopped = log.entries.iter().filter(|e| e.message.contains("ran for too long")).count();
+        assert_eq!(stopped, 3, "{:?}", log.entries.iter().map(|e| &e.message).collect::<Vec<_>>());
+        assert!(log.entries.iter().any(|e| e.message.contains("alive")));
+        let marks = log.entries.len();
+        let started = std::time::Instant::now();
+        runtime.step_world(&mut world, &input, &mut log, 0.1);
+        assert!(started.elapsed() < std::time::Duration::from_millis(100), "{:?}", started.elapsed());
+        let again: Vec<_> = log.entries[marks..].iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(again, ["alive"]);
     }
 }
